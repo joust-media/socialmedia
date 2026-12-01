@@ -11,7 +11,7 @@
  *                 | extract_inline (page_id [+ name]: run the embedded-asset extraction below over every .html / .htm
  *                   already on the page — the "Extract embedded images" button; replies {ok, files:[…], totals, summary, check, page})
  *   file          the upload (action=upload): html htm css js json png jpg jpeg gif webp svg ico
- *                 woff woff2 ttf mp4 webm, ≤ 10 MB; images must decode and match their extension
+ *                 woff woff2 ttf mp4 webm mp3 m4a ogg wav, ≤ 10 MB; images must decode and match their extension
  *   subfolder     optional relative folder inside the page folder ('img', 'assets/fonts'):
  *                 [a-z0-9_-] segments, ≤ 4 deep, no '..' (400 otherwise)
  *   name          the stored relative name for delete_file / set_entry ('index.html', 'img/hero.png')
@@ -41,6 +41,10 @@
  * response-body inspection answer 500 for a text/html file over ~512 KB; images are not inspected.
  * The reply carries 'extract' => {extracted, skipped, failed, bytes_saved, html_bytes_before,
  * html_bytes_after, files:[{name, size, url}], summary} and the activity detail names it.
+ * A self-unpacking "standalone HTML" export (a loader script + every asset base64 / gzip in JSON
+ * <script type="__bundler/manifest"> + the page in <script type="__bundler/template">) is unpacked first
+ * (pages-lib.php pageUnpackBundle): its assets become assets/<sha1-12>.<ext> files and the stored HTML is
+ * the page itself — reply 'extract' => {…, bundle: {ok, assets, inlined, pages, error}}.
  *
  * Replies JSON {ok, file:{name, size, url, entry}, page:{id, entry, file_count}, batch, extract}
  *   delete_file → {ok, name, deleted, page:{…}}   set_entry → {ok, page:{…}}
@@ -167,6 +171,8 @@ function pageUploadCheckContent(string $path, string $ext): void {
         if (!preg_match('/<svg[\s>]/i', $head) || preg_match('/<\?php/i', $head)) { pageUploadFail(422, 'Not a valid SVG image'); }
     } elseif (in_array($ext, ['mp4', 'webm'], true)) {
         if (function_exists('videoFileLooksValid') && !videoFileLooksValid($path, $ext)) { pageUploadFail(422, 'Not a valid video file'); }
+    } elseif (in_array($ext, ['mp3', 'm4a', 'ogg', 'wav'], true)) {
+        if (!pageInlineBlobValid((string)@file_get_contents($path, false, null, 0, 64), $ext)) { pageUploadFail(422, 'Not a valid audio file'); }
     } elseif (in_array($ext, ['html', 'htm', 'css', 'js', 'json'], true)) {
         // Text-ish files (html/css/js/json): refuse anything that carries a PHP open tag — the WHOLE
         // file (≤ 10 MB; HTML ≤ 64 MB), not just the head, so a tag after a large preamble cannot slip through.
@@ -298,6 +304,7 @@ function pageUploadExtractReply(array $r, string $folderRel): array {
         'html_bytes_after'  => (int)($r['html_bytes_after'] ?? 0),
         'files'             => $files,
         'summary'           => pageExtractSummaryText($r),
+        'bundle'            => $r['bundle'] ?? null,   // a self-unpacking page: {ok, assets, inlined, pages, error}
     ];
 }
 

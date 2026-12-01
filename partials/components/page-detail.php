@@ -184,7 +184,7 @@ if (!function_exists('renderPageDetail')) {
                       . '<span class="pg-server-check-label">Server check</span>'
                       . '<span class="pg-server-check-text" data-server-check-text>' . pgEsc($chk['summary']) . '</span>'
                       . ($otherProblems > 0 ? '<button type="button" class="ui-btn ui-btn--gray ui-btn--sm" data-page-repair>Repair</button>' : '')
-                      . ($sizeProblems > 0 ? '<button type="button" class="ui-btn ui-btn--gray ui-btn--sm" data-page-extract title="Move every embedded base64 image, font and video out of the HTML into assets/ files next to it">Extract embedded images</button>' : '')
+                      . ($sizeProblems > 0 ? '<button type="button" class="ui-btn ui-btn--gray ui-btn--sm" data-page-extract title="Move every embedded base64 image, font and video out of the HTML into assets/ files next to it, and unpack a self-unpacking (standalone export) page">Extract embedded images</button>' : '')
                       . '</p>';
             }
         }

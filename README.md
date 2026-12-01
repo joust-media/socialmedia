@@ -359,6 +359,18 @@ filter is in SQL and re-checked on deep links, partials and the endpoint.
   **Extract embedded images** sits on the sheet's Server check line whenever an HTML file is
   over ~400 KB (`page-upload.php` `action=extract_inline`);
   the sheet's preview is switched off (Open in new tab stays) while the entry is that large.
+- **Self-unpacking "standalone HTML" exports are unpacked** (`pages-lib.php` `pageUnpackBundle()`,
+  same upload paths and the same *Extract embedded images* button): an export like Kenda's
+  `bear-claw.html` is a thumbnail + an "Unpacking..." loader script, with every asset base64
+  (JS / CSS / fonts gzipped) inside `<script type="__bundler/manifest">` and the real page as a
+  JSON string in `<script type="__bundler/template">` — no `data:` URI at all, so the extraction
+  above used to find nothing and the file stayed tens of MB (preview off, a 500 on the host). The
+  server now does the loader's work once: each asset → `assets/<sha1-12>.<ext>`, the uuids → those
+  paths, `integrity` / `crossorigin` dropped, `window.__resources` injected, nested page bundles
+  unpacked too; the stored HTML is the page itself ("Unpacked the self-unpacking page into 42
+  files · 31 MB → 60 KB"). Anything of an unknown type or failing validation stays inline as a
+  base64 `data:` URI (the page still works); a bundle that cannot be read is kept as uploaded.
+  Audio (`mp3` / `m4a` / `ogg` / `wav`) can be uploaded as page assets too.
 - **Troubleshooting a 500 on an uploaded page**: cPanel → **Metrics → Errors** shows Apache's
   reason. `ModSecurity: Output filter: Response body too large` → the HTML is over the host's
   limit: click *Extract embedded images*, reduce the file, or turn ModSecurity off for the

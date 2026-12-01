@@ -378,15 +378,15 @@ include __DIR__ . '/partials/layout-top.php';
       <p class="ui-card-subtitle">Everything the page needs — HTML, CSS, JS, images, fonts — goes into <code><?= h($folderRel) ?>/</code>. Uploading a file with the same name replaces it.</p></div></div>
     <div class="ui-card-body">
       <label class="studio-dropzone studio-dropzone--sm" data-page-dropzone>
-        <input type="file" multiple data-page-files-input accept=".html,.htm,.css,.js,.json,.png,.jpg,.jpeg,.gif,.webp,.svg,.ico,.woff,.woff2,.ttf,.mp4,.webm">
+        <input type="file" multiple data-page-files-input accept=".html,.htm,.css,.js,.json,.png,.jpg,.jpeg,.gif,.webp,.svg,.ico,.woff,.woff2,.ttf,.mp4,.webm,.mp3,.m4a,.ogg,.wav">
         <span class="studio-dropzone-icon"><?= icon('plus') ?></span>
         <span class="studio-dropzone-label">Drop files here or tap to choose</span>
-        <span class="studio-dropzone-hint">html · css · js · json · png · jpg · gif · webp · svg · ico · woff · woff2 · ttf · mp4 · webm — HTML / CSS / JS / JSON up to 10 MB, other assets up to 100 MB, video up to 4 GB</span>
+        <span class="studio-dropzone-hint">html · css · js · json · png · jpg · gif · webp · svg · ico · woff · woff2 · ttf · mp4 · webm · mp3 · m4a · ogg · wav — HTML up to 64 MB (embedded images and self-unpacking “standalone” pages are unpacked into files), CSS / JS / JSON up to 10 MB, other assets up to 100 MB, video up to 4 GB</span>
       </label>
       <p class="studio-help studio-renders-note">Large files are sent in pieces and can resume after a dropped connection or a page reload.</p>
       <div class="studio-resume" data-page-resume hidden role="status">
         <span class="studio-resume-text" data-page-resume-text>Resume unfinished uploads</span>
-        <label class="ui-btn ui-btn--filled ui-btn--sm studio-resume-pick">Pick the files<input type="file" multiple data-page-resume-input accept=".html,.htm,.css,.js,.json,.png,.jpg,.jpeg,.gif,.webp,.svg,.ico,.woff,.woff2,.ttf,.mp4,.webm" hidden></label>
+        <label class="ui-btn ui-btn--filled ui-btn--sm studio-resume-pick">Pick the files<input type="file" multiple data-page-resume-input accept=".html,.htm,.css,.js,.json,.png,.jpg,.jpeg,.gif,.webp,.svg,.ico,.woff,.woff2,.ttf,.mp4,.webm,.mp3,.m4a,.ogg,.wav" hidden></label>
         <button type="button" class="ui-btn ui-btn--plain ui-btn--sm" data-page-resume-discard>Discard</button>
       </div>
       <div class="studio-field pg-subfolder">

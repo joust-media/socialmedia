@@ -208,7 +208,7 @@ if (!function_exists('pageUploadExts')) {
     /** Extensions page-upload.php accepts (lowercase). Never anything the web server could execute. */
     function pageUploadExts(): array {
         return ['html', 'htm', 'css', 'js', 'json', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico',
-                'woff', 'woff2', 'ttf', 'mp4', 'webm'];
+                'woff', 'woff2', 'ttf', 'mp4', 'webm', 'mp3', 'm4a', 'ogg', 'wav'];
     }
 }
 
@@ -483,6 +483,8 @@ if (!function_exists('pageInlineAssetExt')) {
             'application/x-font-ttf' => 'ttf', 'application/x-font-truetype' => 'ttf',
             'text/css' => 'css',
             'video/mp4' => 'mp4', 'video/webm' => 'webm',
+            'audio/mpeg' => 'mp3', 'audio/mp3' => 'mp3', 'audio/mp4' => 'm4a', 'audio/x-m4a' => 'm4a', 'audio/aac' => 'm4a',
+            'audio/ogg' => 'ogg', 'audio/wav' => 'wav', 'audio/x-wav' => 'wav', 'audio/wave' => 'wav', 'audio/vnd.wave' => 'wav',
         ];
         return $map[strtolower(trim($mime))] ?? '';
     }
@@ -521,10 +523,13 @@ if (!function_exists('pageInlineBlobValid')) {
             case 'ico':   return strncmp($bytes, "\0\0\1\0", 4) === 0;
             case 'css':   return !preg_match('/<\?php|<\?=|<script/i', $bytes);
             case 'webm':  return strncmp($bytes, "\x1A\x45\xDF\xA3", 4) === 0;
-            case 'mp4':
+            case 'mp4': case 'm4a':
                 if (strncmp($bytes, "\x1A\x45\xDF\xA3", 4) === 0 || substr($bytes, 4, 4) !== 'ftyp') return false;
                 $size = (int)(unpack('N', substr($bytes, 0, 4))[1] ?? 0);
-                return $size >= 8 && in_array(substr($bytes, 8, 4), ['isom', 'iso2', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'qt  ', 'M4V ', 'mp71', 'dash'], true);
+                return $size >= 8 && in_array(substr($bytes, 8, 4), ['isom', 'iso2', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'qt  ', 'M4V ', 'M4A ', 'mp71', 'dash'], true);
+            case 'mp3':   return strncmp($bytes, 'ID3', 3) === 0 || (ord($bytes[0]) === 0xFF && (ord($bytes[1]) & 0xE0) === 0xE0);
+            case 'ogg':   return strncmp($bytes, 'OggS', 4) === 0;
+            case 'wav':   return strncmp($bytes, 'RIFF', 4) === 0 && substr($bytes, 8, 4) === 'WAVE';
         }
         return false;
     }
@@ -542,6 +547,175 @@ if (!function_exists('pageBumpMemoryLimit')) {
             case 'k': $n *= 1024;
         }
         if ($n > 0 && $n < 512 * 1024 * 1024) @ini_set('memory_limit', '512M');
+    }
+}
+
+// ---------------------------------------------------------------------
+// Self-unpacking HTML bundles → a plain page + files under assets/
+//
+// "Save as standalone HTML" exports (Claude artifacts / design exports, e.g. Kenda's
+// bear-claw.html, 31 MB) are not a page: the body is a thumbnail + an "Unpacking..." loader
+// script, and every asset sits base64 (images raw, JS / CSS / fonts gzipped) inside JSON
+// <script type="__bundler/manifest">, with the real page as a JSON string in
+// <script type="__bundler/template"> whose asset references are the manifest's uuids. The
+// loader decodes everything into blob: URLs in the browser and swaps the document. There is
+// not a single data: URI in the file, so the extractor above finds nothing, the file stays
+// tens of MB (preview off, ModSecurity 500 on the live host) and nothing can be fixed from
+// the sheet. pageUnpackBundle() does the loader's work once, on the server: every asset is
+// decoded (gunzipped when `compressed`), validated and written to assets/<sha1-12>.<ext>,
+// the uuids in the template become those relative paths, integrity / crossorigin are dropped
+// (as the loader does), window.__resources (ext_resources) is injected after <head>, and the
+// template becomes the stored HTML. Nested page bundles (page_order / about:blank#<uuid>
+// iframe markers) are unpacked the same way into assets/<sha1-12>.html.
+// ---------------------------------------------------------------------
+
+if (!function_exists('pageBundleIsBundle')) {
+    /** Does this HTML carry the self-unpacking bundle islands (manifest + template)? */
+    function pageBundleIsBundle(string $html): bool {
+        return stripos($html, '__bundler/manifest') !== false && stripos($html, '__bundler/template') !== false
+            && pageBundleIsland($html, 'manifest') !== null && pageBundleIsland($html, 'template') !== null;
+    }
+}
+
+if (!function_exists('pageBundleIsland')) {
+    /** The text inside <script type="__bundler/<name>">…</script>, or null when the island is missing. */
+    function pageBundleIsland(string $html, string $name): ?string {
+        if (!preg_match('/<script\b[^>]*\btype\s*=\s*["\']__bundler\/' . preg_quote($name, '/') . '["\'][^>]*>/i', $html, $m, PREG_OFFSET_CAPTURE)) return null;
+        $start = (int)$m[0][1] + strlen($m[0][0]);
+        $end = stripos($html, '</script', $start);
+        if ($end === false) return null;
+        return substr($html, $start, $end - $start);
+    }
+}
+
+if (!function_exists('pageBundleAssetExt')) {
+    /** A bundle manifest MIME type → the stored extension ('' = keep it inline as a data: URI). */
+    function pageBundleAssetExt(string $mime): string {
+        $mime = strtolower(trim(explode(';', $mime)[0]));
+        static $map = [
+            'application/javascript' => 'js', 'text/javascript' => 'js', 'application/x-javascript' => 'js', 'application/ecmascript' => 'js',
+            'text/ecmascript' => 'js', 'text/babel' => 'js', 'text/jsx' => 'js', 'module' => 'js',
+            'application/json' => 'json', 'text/html' => 'html',
+            'font/otf' => 'ttf', 'application/vnd.ms-opentype' => 'ttf', 'application/x-font-opentype' => 'ttf',
+        ];
+        return $map[$mime] ?? pageInlineAssetExt($mime);
+    }
+}
+
+if (!function_exists('pageBundleBlobValid')) {
+    /** pageInlineBlobValid() plus the script / data types a bundle carries: JS / JSON / HTML must not hold a PHP tag. */
+    function pageBundleBlobValid(string $bytes, string $ext): bool {
+        if (in_array($ext, ['js', 'json', 'html'], true)) return $bytes !== '' && !preg_match('/<\?php|<\?=/i', $bytes);
+        return pageInlineBlobValid($bytes, $ext);
+    }
+}
+
+if (!function_exists('pageUnpackBundle')) {
+    /**
+     * Unpack a self-unpacking HTML bundle (see above) into <$dir>/<$assetsRel>/. Returns null when $html
+     * is not a bundle; otherwise ['ok' => bool, 'html' => the page (only when ok), 'assets' => manifest
+     * entries now served as files, 'inlined' => entries kept inline as data: URIs (unknown type or failed
+     * validation — the page still works, it is just bigger), 'pages' => nested pages unpacked,
+     * 'files' => [name => bytes] written or reused, 'failed' => write errors, 'error' => why not ok].
+     * Content-addressed like the extractor, so unpacking the same bundle twice reuses the files.
+     *
+     * $prefix is what the page's references to the assets start with ('assets/' for a page next to the
+     * folder, '' for a nested page that itself lives in assets/); $shared carries the uuid → file map of
+     * the root bundle down to nested pages. Never throws; a bundle it cannot parse comes back ok=false
+     * and the caller keeps the file as uploaded.
+     */
+    function pageUnpackBundle(string $html, string $dir, string $assetsRel = 'assets', string $prefix = 'assets/', array $shared = [], int $depth = 0): ?array {
+        if (!pageBundleIsBundle($html)) return null;
+        $out = ['ok' => false, 'assets' => 0, 'inlined' => 0, 'pages' => 0, 'files' => [], 'failed' => 0, 'error' => ''];
+        $manifest = json_decode((string)pageBundleIsland($html, 'manifest'), true);
+        $template = json_decode((string)pageBundleIsland($html, 'template'), true);
+        if (!is_array($manifest) || !is_string($template) || $template === '') { $out['error'] = 'the bundle data could not be read'; return $out; }
+        $pageOrder = json_decode((string)(pageBundleIsland($html, 'page_order') ?? '[]'), true);
+        $pageSet = is_array($pageOrder) ? array_flip(array_filter($pageOrder, 'is_string')) : [];
+        $extRes = json_decode((string)(pageBundleIsland($html, 'ext_resources') ?? '[]'), true);
+        unset($html);
+
+        $assetsDir = rtrim($dir, '/') . '/' . $assetsRel;
+        $names = [];        // uuid → stored file name (relative to assets/) or a data: URI
+        $pageTexts = [];    // uuid → decoded nested page HTML
+        foreach ($manifest as $uuid => $entry) {
+            $uuid = (string)$uuid;
+            if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $uuid) || !is_array($entry)) continue;
+            $mime = (string)($entry['mime'] ?? 'application/octet-stream');
+            $bytes = base64_decode((string)($entry['data'] ?? ''), true);
+            if ($bytes === false) { $out['error'] = 'an embedded file is not valid base64'; return $out; }
+            if (!empty($entry['compressed'])) {
+                $plain = @gzdecode($bytes);
+                if ($plain === false) { $out['error'] = 'an embedded file could not be decompressed'; return $out; }
+                $bytes = $plain; unset($plain);
+            }
+            unset($manifest[$uuid]);
+            if (isset($pageSet[$uuid])) { $pageTexts[$uuid] = $bytes; continue; }
+            $ext = pageBundleAssetExt($mime);
+            if ($ext === '' || !pageBundleBlobValid($bytes, $ext)) {
+                // Unknown or unexpected content: keep it working exactly as the loader would, inline.
+                $safeMime = preg_match('/^[\w.+-]+\/[\w.+-]+$/', $mime) ? $mime : 'application/octet-stream';
+                $names[$uuid] = 'data:' . $safeMime . ';base64,' . base64_encode($bytes);
+                $out['inlined']++;
+                continue;
+            }
+            $name = substr(sha1($bytes), 0, 12) . '.' . $ext;
+            $path = $assetsDir . '/' . $name;
+            if (!isset($out['files'][$name])) {
+                if (!is_dir($assetsDir) && !(function_exists('mediaMkdir') ? mediaMkdir($assetsDir) : (@mkdir($assetsDir, 0755, true) || is_dir($assetsDir)))) { $out['failed']++; $out['error'] = 'the assets folder could not be created'; return $out; }
+                if (is_link($path) || (file_exists($path) && !is_file($path))) { $out['failed']++; $out['error'] = 'assets/' . $name . ' is not a regular file'; return $out; }
+                if (!is_file($path) || (int)@filesize($path) !== strlen($bytes)) {
+                    if (@file_put_contents($path, $bytes) === false) { $out['failed']++; $out['error'] = 'assets/' . $name . ' could not be written'; return $out; }
+                }
+                if (function_exists('mediaChmodPath')) mediaChmodPath($path); else @chmod($path, 0644);
+                $out['files'][$name] = strlen($bytes);
+            }
+            $names[$uuid] = $name;
+            $out['assets']++;
+            unset($bytes);
+        }
+        unset($manifest);
+        $names += $shared;   // a nested page may point at the root bundle's files
+
+        // Nested page bundles: each becomes its own unpacked HTML file in assets/ (references from there are bare names).
+        if ($pageTexts && $depth < 3) {
+            foreach ($pageTexts as $uuid => $text) {
+                $sub = pageUnpackBundle($text, $dir, $assetsRel, '', $names, $depth + 1);
+                if ($sub !== null && empty($sub['ok'])) { $out['error'] = 'a nested page: ' . $sub['error']; $out['failed'] += (int)$sub['failed']; return $out; }
+                if ($sub !== null) {
+                    $text = $sub['html'];
+                    $out['files'] += $sub['files']; $out['assets'] += $sub['assets']; $out['inlined'] += $sub['inlined']; $out['pages'] += $sub['pages'];
+                }
+                $name = substr(sha1($text), 0, 12) . '.html';
+                $path = $assetsDir . '/' . $name;
+                if (!is_dir($assetsDir) && !(function_exists('mediaMkdir') ? mediaMkdir($assetsDir) : (@mkdir($assetsDir, 0755, true) || is_dir($assetsDir)))) { $out['failed']++; $out['error'] = 'the assets folder could not be created'; return $out; }
+                if (is_link($path) || (file_exists($path) && !is_file($path)) || @file_put_contents($path, $text) === false) { $out['failed']++; $out['error'] = 'assets/' . $name . ' could not be written'; return $out; }
+                if (function_exists('mediaChmodPath')) mediaChmodPath($path); else @chmod($path, 0644);
+                $out['files'][$name] = strlen($text);
+                $out['pages']++;
+                $template = str_replace('about:blank#' . $uuid, $prefix . $name, $template);
+            }
+        }
+
+        // The loader's swap, done once: uuids → paths, integrity / crossorigin dropped, window.__resources injected.
+        $map = [];
+        foreach ($names as $uuid => $name) { $map[$uuid] = strncmp($name, 'data:', 5) === 0 ? $name : $prefix . $name; }
+        if ($map) $template = strtr($template, $map);
+        $template = (string)preg_replace(['/\s+integrity="[^"]*"/i', '/\s+crossorigin="[^"]*"/i'], '', $template);
+        $resources = [];
+        foreach ((is_array($extRes) ? $extRes : []) as $r) {
+            if (is_array($r) && isset($r['id'], $r['uuid']) && isset($map[(string)$r['uuid']])) $resources[(string)$r['id']] = $map[(string)$r['uuid']];
+        }
+        // window.__resources as the loader sets it (ext_resources id → URL); window.__resourceBlobs stays an empty
+        // map — the files are plain same-origin URLs now, so code that looks a Blob up there falls back to fetch().
+        if (preg_match('/<head\b[^>]*>/i', $template, $hm, PREG_OFFSET_CAPTURE)) {
+            $at = (int)$hm[0][1] + strlen($hm[0][0]);
+            $script = '<script>window.__resources = ' . json_encode((object)$resources, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) . '; window.__resourceBlobs = {};</script>';
+            $template = substr($template, 0, $at) . $script . substr($template, $at);
+        }
+        $out['ok'] = true;
+        $out['html'] = $template;
+        return $out;
     }
 }
 
@@ -635,13 +809,30 @@ if (!function_exists('pageExtractInlineAssetsFile')) {
         pageBumpMemoryLimit();
         $html = @file_get_contents($path);
         if ($html === false) return null;
+        // A self-unpacking bundle is unpacked first (pageUnpackBundle); the page it yields then goes through the
+        // data: URI extraction like any other HTML.
+        $bundle = pageUnpackBundle($html, dirname($path), 'assets');
+        if ($bundle !== null && $bundle['ok']) { $html = $bundle['html']; unset($bundle['html']); }
         $r = pageExtractInlineAssets($html, dirname($path), 'assets');
         unset($html);
+        $r['bundle'] = null;
+        if ($bundle !== null) {
+            $r['bundle'] = ['ok' => (bool)$bundle['ok'], 'assets' => (int)$bundle['assets'], 'inlined' => (int)$bundle['inlined'],
+                            'pages' => (int)$bundle['pages'], 'error' => (string)$bundle['error']];
+            $r['files'] = $bundle['files'] + $r['files'];
+            $r['failed'] += (int)$bundle['failed'];
+            if (!$bundle['ok']) $r['skipped']++;   // reported ("Could not unpack …"), the file stays as uploaded
+            if ($bundle['ok']) {
+                $r['extracted'] += (int)$bundle['assets'] + (int)$bundle['pages'];
+                $r['html_bytes_before'] = $size;
+                $r['bytes_saved'] = $size - (int)$r['html_bytes_after'];
+            }
+        }
         $files = [];
         foreach ($r['files'] as $name => $bytes) $files[$assetsSub . '/' . $name] = $bytes;
         $r['files'] = $files;
         $r['name'] = $rel;
-        if ($r['extracted'] > 0) {
+        if ($r['extracted'] > 0 || !empty($r['bundle']['ok'])) {
             $tmp = $path . '.tmp-' . bin2hex(random_bytes(4));
             if (@file_put_contents($tmp, $r['html']) === false || !@rename($tmp, $path)) {
                 @unlink($tmp);
@@ -659,6 +850,18 @@ if (!function_exists('pageExtractSummaryText')) {
     /** 'Extracted 14 images · 5.4 MB → 180 KB' (+ ' · 1 skipped'), 'Nothing to extract', or the failure. */
     function pageExtractSummaryText(array $r): string {
         $n = (int)($r['extracted'] ?? 0); $sk = (int)($r['skipped'] ?? 0); $failed = (int)($r['failed'] ?? 0);
+        $b = is_array($r['bundle'] ?? null) ? $r['bundle'] : null;
+        if ($b !== null && empty($b['ok'])) {
+            return 'Could not unpack this self-unpacking page' . ($b['error'] !== '' ? ' (' . $b['error'] . ')' : '') . ' — it was kept as uploaded';
+        }
+        if ($b !== null && $failed === 0) {
+            $count = count(is_array($r['files'] ?? null) ? $r['files'] : []);
+            $s = 'Unpacked the self-unpacking page into ' . $count . ' file' . ($count === 1 ? '' : 's')
+               . ' · ' . pageFormatBytes((int)($r['html_bytes_before'] ?? 0)) . ' → ' . pageFormatBytes((int)($r['html_bytes_after'] ?? 0));
+            if ((int)$b['inlined'] > 0) $s .= ' · ' . (int)$b['inlined'] . ' kept inline';
+            if ($sk) $s .= ' · ' . $sk . ' skipped';
+            return $s;
+        }
         if ($n === 0) {
             if ($failed) return 'Could not write the extracted files (check folder permissions)';
             return $sk ? $sk . ' embedded file' . ($sk === 1 ? '' : 's') . ' could not be extracted (not a valid image / font)' : 'Nothing to extract';
