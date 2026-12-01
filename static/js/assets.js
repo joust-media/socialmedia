@@ -107,7 +107,7 @@
         noteHint: $('[data-viewer-note-hint]', root), noteSend: $('[data-viewer-note-send]', root), noteCancel: $('[data-viewer-note-cancel]', root),
         download: $('[data-viewer-download]', root), downloadLink: $('[data-viewer-download-link]', root), original: $('[data-viewer-original]', root),
         replace: $('[data-viewer-replace]', root), replaceInput: $('[data-viewer-replace-input]', root), manage: $('[data-viewer-manage]', root),
-        setRef: $('[data-viewer-set-reference]', root), del: $('[data-viewer-delete]', root), useInPost: $('[data-viewer-use-in-post]', root),
+        setRef: $('[data-viewer-set-reference]', root), unsetRef: $('[data-viewer-unset-reference]', root), del: $('[data-viewer-delete]', root), useInPost: $('[data-viewer-use-in-post]', root),
         redoPill: $('[data-viewer-redo-pill]', root), redo: $('[data-viewer-redo]', root), unredo: $('[data-viewer-unredo]', root), move: $('[data-viewer-move]', root),
         trash: $('[data-viewer-trash]', root),
         sentback: $('[data-viewer-sentback]', root), confirm: $('[data-viewer-confirm]', root),   // client seat only (media-viewer.php)
@@ -164,6 +164,7 @@
       }
       if (r.manage) r.manage.addEventListener('click', function () { self.closeMenu(); });
       if (r.setRef) r.setRef.addEventListener('click', function () { self.closeMenu(); self.setReference(); });
+      if (r.unsetRef) r.unsetRef.addEventListener('click', function () { var it = self.current(); self.closeMenu(); if (it) assets.unrefSheet(it); });
       if (r.del) r.del.addEventListener('click', function () { self.closeMenu(); self.deleteImage(); });
       // admin: the Redo queue and Library → tire (the sheet opens above the viewer)
       if (r.redo) r.redo.addEventListener('click', function () { var it = self.current(); self.closeMenu(); if (it) assets.redoSheet([it]); });
@@ -392,6 +393,11 @@
       }
       if (r.manage) { r.manage.href = item.manage || '#'; if (!item.manage) r.manage.hidden = true; }
       if (r.setRef && item.kind === 'tire') r.setRef.hidden = item.type === 'video' || item.isReference === true;   // the reference header is an <img>
+      // "Not a reference image…": a reference image of a tire that has series (it goes back into one of them)
+      if (r.unsetRef) {
+        var sl = assets.cfg.series && assets.cfg.series.list;
+        r.unsetRef.hidden = !(App.role === 'admin' && item.kind === 'tire' && (item.inRef || item.isReference) && sl && sl.length && item.endpoint);
+      }
       this._setCommentCount(item, item.comments);
     },
 
@@ -1061,7 +1067,7 @@
       var d = tile.dataset;
       return { id: parseInt(d.id, 10), kind: d.kind, status: d.status, src: d.src, original: d.original || d.src, thumb: d.thumb || '', type: d.type || 'image', mime: d.mime || '',
                label: d.label || '', download: d.download || '', endpoint: d.endpoint, manage: d.manage || '', twin: d.twin || '',
-               comments: parseInt(d.comments, 10) || 0, redo: d.redo === '1', tile: tile };
+               comments: parseInt(d.comments, 10) || 0, redo: d.redo === '1', inRef: d.series === 'ref', tile: tile };
     },
     openAt: function (tile) {
       var self = this, items = this.tiles().map(function (t) { return self.tileToItem(t); });
@@ -1367,6 +1373,41 @@
         self.setRedo(items, false);
         if (res.data && res.data.count != null) self.bumpRedoChip(0, res.data.count);
         toast('Removed from redo', { kind: 'success' });
+      });
+    },
+
+    /* ---------------- "Not a reference image…" (admin): a reference image goes back into a series ---------------- */
+    /** tire-status.php action=unset_reference {id, series_id}: the series list of the open tire, the image's own folder
+     *  preselected (a render promoted with "Set as reference" keeps its path); then the page reloads with the new tallies. */
+    unrefSheet: function (item) {
+      var list = (this.cfg.series && this.cfg.series.list) || [];
+      if (!item || !list.length || !item.endpoint) return;
+      var own = '', m = /\/media\/tires\/[^\/]+\/([^\/]+)\//.exec(item.original || item.src || '');
+      if (m) { try { own = decodeURIComponent(m[1]); } catch (e) { own = m[1]; } }
+      var opts = list.map(function (sr) {
+        return '<option value="' + sr.id + '"' + (own && sr.folder === own ? ' selected' : '') + '>' + escapeHtml(sr.name) + '</option>';
+      }).join('');
+      var html = '<form class="as-series-form as-act-form" data-unref-form novalidate>'
+        + '<p>This image stops being one of the tire’s reference (product) images and is counted with the series renders instead. '
+        + 'Its review status, comments and file stay as they are.</p>'
+        + '<label class="as-series-label" for="asUnrefSeries">Move it to</label>'
+        + '<select class="ui-select" id="asUnrefSeries" data-unref-series>' + opts + '</select>'
+        + '<div class="as-series-form-actions"><button type="button" class="ui-btn ui-btn--gray" data-sheet-close>Cancel</button>'
+        + '<button type="submit" class="ui-btn ui-btn--filled" data-unref-submit>Move to series</button></div></form>';
+      var root = this.actionSheet('Not a reference image', html);
+      if (!root) return;
+      var form = $('[data-unref-form]', root);
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var btn = $('[data-unref-submit]', form), sel = $('[data-unref-series]', form);
+        btn.disabled = true; btn.setAttribute('aria-busy', 'true');
+        App.post(item.endpoint, { action: 'unset_reference', id: item.id, series_id: sel.value, actor: App.actor }).then(function (res) {
+          btn.disabled = false; btn.removeAttribute('aria-busy');
+          if (!res.ok) { toast(res.error || 'Could not move the image', { kind: 'error' }); return; }
+          App.sheet.close();
+          toast('Moved to ' + ((res.data && res.data.series_name) || 'the series'), { kind: 'success' });
+          setTimeout(function () { window.location.reload(); }, 600);   // the Reference / Series tallies and the strip follow
+        });
       });
     },
 

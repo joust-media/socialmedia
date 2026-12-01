@@ -7,7 +7,7 @@
  * scope=all (every client).
  *
  * Fields (every action): scope client|all, filter open|waiting|all, internal 0|1, since 0|1, from / to (YYYY-MM-DD),
- *                        size original|lg (zip), tire <id>, series <id>|ref, area tires|library|posts (the part of the
+ *                        size original|lg (zip), tire <id>, series <id>|ref, area tires|library|posts|reference (the part of the
  *                        client — a tire / series always pins its own client: another client's → 404), pack bot (zip_start)
  *   GET|POST action=count      → {ok, comments, items, images, clients, last_export, last_export_label, scope_path,
  *                                 filename (the bot pack's), parts [{label, tire, series, area, comments, items, images}]}

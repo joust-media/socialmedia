@@ -77,13 +77,16 @@ if ($action === 'delete_tire') {
 //                                         (type photos | videos limits it to that media type — the Assets view's filter)
 //   delete_image {id}                     admin — row + file + thumb
 //   set_reference {id}                    admin — moves the image to sort_order 0 among the reference images
+//   unset_reference {id, series_id?}      admin — "Not a reference image": a reference image goes (back) into a series —
+//                                         series_id, else the series whose folder holds the file (a promoted render);
+//                                         400 when neither names one. Status, comments and the file stay as they are.
 //   series_create {tire_id, name, drive_url?}   admin — drive_url: optional Google Drive share link
 //   series_rename {series_id, name, drive_url?} admin — drive_url only touched when the field is posted ('' clears)
 //   series_drive  {series_id, drive_url}        admin — set / clear the Google Drive link (logs drive_linked / drive_unlinked)
 //   series_delete {series_id, delete_files} admin
 //   series_reorder {tire_id, ids[]}       admin
 //   rescan {tire_id?}                     admin — syncTireSeries() now (one tire, or every tire of the posted client)
-$seriesActions = ['approve_series', 'delete_image', 'set_reference', 'series_create', 'series_rename', 'series_drive', 'series_delete', 'series_reorder', 'rescan'];
+$seriesActions = ['approve_series', 'delete_image', 'set_reference', 'unset_reference', 'series_create', 'series_rename', 'series_drive', 'series_delete', 'series_reorder', 'rescan'];
 if (in_array($action, $seriesActions, true)) {
     $fail = static function (int $code, string $msg): void {
         http_response_code($code);
@@ -190,6 +193,31 @@ if (in_array($action, $seriesActions, true)) {
                 $pv = function_exists('pvUrls') ? pvUrls(tireImageSrc($img)) : [];   // sm / lg previews for the reference header + strip swap
                 echo json_encode(['ok' => true, 'id' => $imgId, 'tire_id' => (int)$tire['id']]
                     + ($pv ? ['thumb' => $pv['thumb'], 'large' => $pv['large'], 'original' => $pv['original']] : []), JSON_UNESCAPED_SLASHES);
+                exit;
+            }
+            case 'unset_reference': {
+                $imgId = (int)($_POST['id'] ?? 0);
+                if ($imgId <= 0) { $fail(400, 'Invalid id'); }
+                trashGuardJson($pdo, 'tire_image', $imgId, true);
+                $img = tireImageById($pdo, $imgId);
+                if (!$img) { $fail(404, 'Image not found'); }
+                $tire = $loadTire((int)$img['tire_id']);
+                if ($img['series_id'] !== null) { $fail(400, 'This image is not a reference image.'); }
+                $want = (int)($_POST['series_id'] ?? 0);
+                $series = tireSeriesForReferenceImage($pdo, $img, $want);
+                if (!$series) {
+                    if ($want > 0) { $fail(404, 'Series not found on this tire'); }
+                    $fail(400, 'Pick the series this image belongs in.');
+                }
+                $sid = (int)$series['id'];
+                $pdo->beginTransaction();
+                $m = $pdo->prepare("SELECT COALESCE(MAX(sort_order), 0) FROM tire_images WHERE series_id = ?");
+                $m->execute([$sid]);
+                $pdo->prepare("UPDATE tire_images SET series_id = ?, sort_order = ? WHERE id = ?")->execute([$sid, (int)$m->fetchColumn() + 1, $imgId]);
+                logActivity($pdo, (int)$tire['company_id'], 'tire_image', $imgId, 'unset_reference', $actor,
+                    imageDisplayLabel($img) . ' is no longer a reference image of ' . (string)$tire['name'] . ' (moved to ' . $series['name'] . ')', null, $batchId);
+                $pdo->commit();
+                echo json_encode(['ok' => true, 'id' => $imgId, 'tire_id' => (int)$tire['id'], 'series_id' => $sid, 'series_name' => (string)$series['name']]);
                 exit;
             }
             case 'series_create': {

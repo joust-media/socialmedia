@@ -272,7 +272,7 @@ if ($hasLog) {
 $needsPosts  = 0;
 $needsEmails = 0;
 $needsPages  = 0;
-$needsAssets = ['tire' => 0, 'library' => 0];
+$needsAssets = ['tire' => 0, 'library' => 0, 'tire_ref' => 0];   // tire_ref = of 'tire', the reference (product) images
 $needsNotes  = [];
 $unansweredTotal = 0;
 if ($isAdmin) {
@@ -282,13 +282,17 @@ if ($isAdmin) {
         $st->execute([$cid]);
         $needsPosts = (int)$st->fetchColumn();
 
+        // Reference (series_id IS NULL — the tire's product images) counted apart from the series renders
+        $refSql = function_exists('hasTireSeries') && hasTireSeries($pdo) ? 'SUM(ti.series_id IS NULL)' : 'COUNT(*)';
         $st = $pdo->prepare("
-            SELECT COUNT(*) FROM tire_images ti
+            SELECT COUNT(*) AS n, {$refSql} AS ref FROM tire_images ti
              INNER JOIN tires t ON t.id = ti.tire_id
              WHERE t.company_id = ? AND ti.status = 'denied'" . trashAnd($pdo, 'tire_image', 'ti') . "
         ");
         $st->execute([$cid]);
-        $needsAssets['tire'] = (int)$st->fetchColumn();
+        $tn = $st->fetch() ?: [];
+        $needsAssets['tire']     = (int)($tn['n'] ?? 0);
+        $needsAssets['tire_ref'] = (int)($tn['ref'] ?? 0);
 
         if ($hasLib) {
             $st = $pdo->prepare("SELECT COUNT(*) FROM library_images WHERE company_id = ? AND status = 'denied'" . trashAnd($pdo, 'library_image'));
@@ -378,7 +382,7 @@ if ($isAdmin) {
         $needsPosts  = 0;
         $needsEmails = 0;
         $needsPages  = 0;
-        $needsAssets = ['tire' => 0, 'library' => 0];
+        $needsAssets = ['tire' => 0, 'library' => 0, 'tire_ref' => 0];
         $needsNotes  = [];
     }
 }
@@ -519,7 +523,12 @@ if (!$isAdmin && function_exists('sentBackHomeHtml')) echo sentBackHomeHtml($pdo
         if ($assetsTotal > 0) {
             $assetParts = [];
             if ($needsAssets['library'] > 0) $assetParts[] = $needsAssets['library'] . ' in Assets';
-            if ($needsAssets['tire'] > 0)    $assetParts[] = $needsAssets['tire'] . ' in ' . $tiresWord;
+            if ($needsAssets['tire'] > 0) {
+                // "42 in Tires (series)" / "1 in Tires (reference) · 41 in Tires (series)" — the product images apart
+                $nRef = $needsAssets['tire_ref']; $nSer = $needsAssets['tire'] - $nRef;
+                if ($nRef > 0) $assetParts[] = $nRef . ' reference in ' . $tiresWord;
+                if ($nSer > 0) $assetParts[] = $nSer . ' series in ' . $tiresWord;
+            }
             $changeCards[] = actionCard([
                 'count' => $assetsTotal, 'noun' => 'image',
                 'one'   => 'needs changes', 'many' => 'need changes',

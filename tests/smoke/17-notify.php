@@ -622,12 +622,20 @@ ntest('notify-thumb: the signed thumbnail answers a JPEG without a session; forg
 });
 
 // ---- tires: All approved ✓ ---------------------------------------------------------------------------------------------
+/** The Tires-list row of one tire: from its data-collection="<id>" up to the next row's (string ops, no (?!…)* regex — that
+ *  pattern runs out of PCRE JIT stack on a long row). */
+function tireRowOf(string $list, int $id): string {
+    $p = strpos($list, 'data-collection="' . $id . '"');
+    if ($p === false) return '';
+    $n = strpos($list, 'data-collection=', $p + 10);
+    return $n === false ? substr($list, $p) : substr($list, $p, $n - $p);
+}
 ntest('tires (admin): "All approved ✓" on the list, series chips, page header and Reference card — distinct from empty and Needs changes', function () {
     $list = get('assets.php?client=kenda&view=collections')['body'];
     // Klever RT (2): refs approved + Series 1 all approved; Kenetica Sport (3): refs approved; Klever AT2 (1): a denied render
-    ok(preg_match('#data-collection="2"(?:(?!data-collection=).)*data-allok="tire"#s', $list) === 1, 'tire 2 all approved');
-    ok(preg_match('#data-collection="1"(?:(?!data-collection=).)*data-tire-denied#s', $list) === 1, 'tire 1 needs changes');
-    ok(preg_match('#data-collection="1"(?:(?!data-collection=).)*data-allok#s', $list) === 0, 'tire 1 not all approved');
+    has(tireRowOf($list, 2), 'data-allok="tire"', 'tire 2 all approved');
+    has(tireRowOf($list, 1), 'data-tire-denied', 'tire 1 needs changes');
+    ok(tireRowOf($list, 1) !== '' && strpos(tireRowOf($list, 1), 'data-allok') === false, 'tire 1 not all approved');
     $t2 = get('assets.php?client=kenda&view=collections&item=2')['body'];
     has($t2, 'data-tire-state="allok"', 'page header');
     has($t2, 'data-allok="page"');
@@ -644,7 +652,7 @@ ntest('tires (admin): "All approved ✓" on the list, series chips, page header 
     hasNot(get('assets.php?client=kenda&view=collections&item=2')['body'], 'data-allok="page"');
     db()->exec("DELETE FROM tire_images WHERE tire_id = 3");
     $list = get('assets.php?client=kenda&view=collections')['body'];
-    ok(preg_match('#data-collection="3"(?:(?!data-collection=).)*data-allok#s', $list) === 0, 'empty tire has no ✓');
+    ok(tireRowOf($list, 3) !== '' && strpos(tireRowOf($list, 3), 'data-allok') === false, 'empty tire has no ✓');
     has(get('assets.php?client=kenda&view=collections&item=3')['body'], 'data-tire-state="empty"');
     hasNot(get('assets.php?client=kenda&view=collections&item=2', 'client')['body'], 'data-allok', 'admin views only');
 });

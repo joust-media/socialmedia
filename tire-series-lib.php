@@ -499,6 +499,110 @@ if (!function_exists('tireSeriesCounts')) {
 }
 
 // ---------------------------------------------------------------------
+// Reference vs Series tallies — kept apart everywhere a count shows.
+//   Reference (= the tire's product images) = tire_images.series_id IS NULL: the tire's own photos (add-feature.php /
+//   the Upload sheet's "Reference"), or a render an admin promoted with "Set as reference". Series = every render in a
+//   tire_series folder. Derived from existing data — no column of its own. Before migrate.php 26 every row is a
+//   reference row (exactly how the rest of this lib reads it).
+// ---------------------------------------------------------------------
+
+if (!function_exists('tireKindZero')) {
+    /** {pending, approved, denied, total} all 0. */
+    function tireKindZero(): array { return ['pending' => 0, 'approved' => 0, 'denied' => 0, 'total' => 0]; }
+}
+
+if (!function_exists('tireKindTallies')) {
+    /**
+     * Reference vs Series status counts of a client's tires in ONE grouped query:
+     *   [tire_id => ['reference' => {pending, approved, denied, total}, 'series' => {…}]]
+     * Every tire of the client has an entry (zeros when it has no images). Trashed images never count. $tireIds (optional)
+     * limits the answer to those tires.
+     */
+    function tireKindTallies(PDO $pdo, int $companyId, ?array $tireIds = null): array {
+        $out = [];
+        if ($companyId <= 0) return $out;
+        $want = $tireIds === null ? null : array_flip(array_map('intval', $tireIds));
+        try {
+            $s = $pdo->prepare("SELECT id FROM tires WHERE company_id = ?");
+            $s->execute([$companyId]);
+            foreach ($s->fetchAll(PDO::FETCH_COLUMN) as $tid) {
+                if ($want === null || isset($want[(int)$tid])) $out[(int)$tid] = ['reference' => tireKindZero(), 'series' => tireKindZero()];
+            }
+            if (!$out) return $out;
+            $isRef = hasTireSeries($pdo) ? '(ti.series_id IS NULL)' : '1';
+            $s = $pdo->prepare("SELECT ti.tire_id, {$isRef} AS is_ref, ti.status, COUNT(*) AS n
+                                  FROM tire_images ti INNER JOIN tires t ON t.id = ti.tire_id
+                                 WHERE t.company_id = ?" . (function_exists('trashAnd') ? trashAnd($pdo, 'tire_image', 'ti') : '') . "
+                                 GROUP BY ti.tire_id, is_ref, ti.status");
+            $s->execute([$companyId]);
+            $rows = $s->fetchAll();
+        } catch (Throwable $e) {
+            error_log('tireKindTallies: ' . $e->getMessage());
+            return $out;
+        }
+        foreach ((array)$rows as $r) {
+            $tid = (int)$r['tire_id'];
+            if (!isset($out[$tid])) continue;
+            $kind = (int)$r['is_ref'] === 1 ? 'reference' : 'series';
+            $st = (string)$r['status']; $n = (int)$r['n'];
+            if (isset($out[$tid][$kind][$st])) $out[$tid][$kind][$st] += $n;
+            $out[$tid][$kind]['total'] += $n;
+        }
+        return $out;
+    }
+}
+
+if (!function_exists('tireKindTotals')) {
+    /** Sum of tireKindTallies() over every tire: ['reference' => {…}, 'series' => {…}]. */
+    function tireKindTotals(array $tallies): array {
+        $out = ['reference' => tireKindZero(), 'series' => tireKindZero()];
+        foreach ($tallies as $t) {
+            foreach (['reference', 'series'] as $kind) {
+                foreach ($out[$kind] as $k => $v) $out[$kind][$k] = $v + (int)($t[$kind][$k] ?? 0);
+            }
+        }
+        return $out;
+    }
+}
+
+if (!function_exists('tireKindState')) {
+    /**
+     * Review state of one kind's counts: 'empty' (no images) · 'denied' (Needs changes outstanding) · 'pending' (something
+     * to review) · 'allok' (every image approved). Same rule as assets.php assetsReviewState().
+     */
+    function tireKindState(array $c): string {
+        $p = (int)($c['pending'] ?? 0); $a = (int)($c['approved'] ?? 0); $d = (int)($c['denied'] ?? 0);
+        if (max((int)($c['total'] ?? 0), $p + $a + $d) === 0) return 'empty';
+        if ($d > 0) return 'denied';
+        if ($p > 0) return 'pending';
+        return 'allok';
+    }
+}
+
+if (!function_exists('tireSeriesForReferenceImage')) {
+    /**
+     * The series a reference image belongs back in ("Not a reference image"): $seriesId when given (must be a series of
+     * the image's tire), else the series whose folder the file sits in (media/tires/<tire>/<folder>/<file> — a render
+     * promoted with "Set as reference" keeps its path). null when neither gives one (a photo uploaded as a reference).
+     */
+    function tireSeriesForReferenceImage(PDO $pdo, array $img, int $seriesId = 0): ?array {
+        $tireId = (int)($img['tire_id'] ?? 0);
+        if ($tireId <= 0 || !hasTireSeries($pdo)) return null;
+        if ($seriesId > 0) {
+            $sr = tireSeriesById($pdo, $seriesId);
+            return ($sr && (int)$sr['tire_id'] === $tireId) ? $sr : null;
+        }
+        $parts = tireImageUrlParts($img['image_url'] ?? '');
+        if (!$parts || $parts['kind'] !== 'media') return null;
+        $folder = (string)$parts['segs'][1];
+        foreach (tireSeriesForTire($pdo, $tireId) as $sr) {
+            if (tireSeriesFolderName($sr) === $folder) return $sr;
+        }
+        return tireSeriesBySlug($pdo, $tireId, $folder);
+    }
+}
+
+// ---------------------------------------------------------------------
 // Media type (photos vs videos) — neither table has a media_type column, so
 // video-ness is the file extension (videoExts()), in SQL and in PHP alike.
 // ---------------------------------------------------------------------
