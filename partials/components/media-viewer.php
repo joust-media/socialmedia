@@ -158,6 +158,8 @@ $viewerCommentsEndpoint = isset($viewerCommentsEndpoint) ? (string)$viewerCommen
       <?php // Library images only (assets.js, when AssetsPage.move.on): into a tire series (library-move.php) ?>
       <button type="button" class="ui-viewer-menu-item" role="menuitem" data-viewer-move hidden><?= icon('tire') ?>Move to tire…</button>
       <button type="button" class="ui-viewer-menu-item" role="menuitem" data-viewer-set-reference data-tire-only><?= icon('checkmark') ?>Set as reference</button>
+      <?php // a reference image only (assets.js, when the tire has series): back into a series (tire-status.php unset_reference) ?>
+      <button type="button" class="ui-viewer-menu-item" role="menuitem" data-viewer-unset-reference hidden><?= icon('xmark') ?>Not a reference image…</button>
       <a class="ui-viewer-menu-item" role="menuitem" data-viewer-manage data-tire-only href="#"><?= icon('wand') ?>Edit tire…</a>
       <?php if (function_exists('trashReady') && trashReady($GLOBALS['pdo'] ?? null, 'tire_image')): // Joust's Trash (trash.php): kept, out of every list ?>
         <button type="button" class="ui-viewer-menu-item" role="menuitem" data-viewer-trash><?= icon('trash') ?>Move to Trash…</button>

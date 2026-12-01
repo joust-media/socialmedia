@@ -22,6 +22,11 @@
  *                     Add a comment opens the Comments panel). Grids, the Reference strip and tire thumbnails keep
  *                     excluding denied images for the client (AND status <> 'denied').
  *   asset + kind      deep link: open the full-screen viewer on that item
+ *   focus=ref         (the Tires list) Reference images only: the overview of every tire's reference (product) images —
+ *                     tireKindTallies() per tire, the client-wide totals, state chips (&refstate=denied|pending|allok|
+ *                     empty) and rows that open each tire's Reference view. Without it every row still shows the
+ *                     Reference and the Series tallies apart ("Reference 3 approved" / "2 series 40 approved · 42 need
+ *                     changes"): a reference image = tire_images.series_id IS NULL (tire-series-lib.php).
  *
  * Tapping a thumbnail opens the media viewer (partials/components/media-viewer.php
  * + App.viewer in static/js/assets.js): Approve / Deny-with-note / more, swipe to
@@ -99,8 +104,9 @@ if (!$client) {
         $choose = []; $pend = [];
         try {
             $choose = $pdo->query("SELECT id, name, slug, logo_url, feature_label FROM companies ORDER BY name ASC")->fetchAll();
-            foreach ($pdo->query("SELECT t.company_id AS cid, COUNT(*) AS n FROM tire_images ti INNER JOIN tires t ON t.id = ti.tire_id
-                                   WHERE ti.status = 'pending'" . trashAnd($pdo, 'tire_image', 'ti') . " GROUP BY t.company_id")->fetchAll() as $r) { $pend[(int)$r['cid']]['tire'] = (int)$r['n']; }
+            $refSum = $seriesOn ? 'SUM(ti.series_id IS NULL)' : 'COUNT(*)';   // of them, the reference (product) images
+            foreach ($pdo->query("SELECT t.company_id AS cid, COUNT(*) AS n, {$refSum} AS ref FROM tire_images ti INNER JOIN tires t ON t.id = ti.tire_id
+                                   WHERE ti.status = 'pending'" . trashAnd($pdo, 'tire_image', 'ti') . " GROUP BY t.company_id")->fetchAll() as $r) { $pend[(int)$r['cid']]['tire'] = (int)$r['n']; $pend[(int)$r['cid']]['ref'] = (int)$r['ref']; }
             if (hasLibraryImagesTable($pdo)) {
                 foreach ($pdo->query("SELECT company_id AS cid, COUNT(*) AS n FROM library_images WHERE status = 'pending'" . trashAnd($pdo, 'library_image') . " GROUP BY company_id")->fetchAll() as $r) {
                     $pend[(int)$r['cid']]['library'] = (int)$r['n'];
@@ -122,7 +128,7 @@ if (!$client) {
                 'href'     => clientUrl('assets.php', ['client' => $co['slug'], 'view' => $wantTires ? 'collections' : null]),
                 'leading'  => clientAvatar($co, 'ui-avatar--lg'),
                 'title'    => $co['name'],
-                'subtitle' => $wantTires ? tiresLabel($co) . ($n > 0 ? ' · ' . $n . ' to review' : '') : 'Library' . ($n > 0 ? ' · ' . $n . ' to review' : ''),
+                'subtitle' => $wantTires ? tiresLabel($co) . ($n > 0 ? ' · ' . $n . ' to review' . (($nr = (int)($pend[(int)$co['id']]['ref'] ?? 0)) > 0 ? ' (' . $nr . ' reference)' : '') : '') : 'Library' . ($n > 0 ? ' · ' . $n . ' to review' : ''),
                 'trailing' => $n > 0 ? '<span class="ui-badge">' . ($n > 99 ? '99+' : $n) . '</span>' : '',
                 'chevron'  => true,
                 'attrs'    => ['data-client-row' => $co['slug']],
@@ -155,6 +161,11 @@ $view    = (($_GET['view'] ?? 'library') === 'collections') ? 'collections' : 'l
 $itemId  = max(0, (int)($_GET['item'] ?? 0));
 $filters = ['pending', 'approved', 'denied'];   // denied: the admin's Needs changes grid / the client's Sent back list
 $filter  = in_array($_GET['filter'] ?? '', $filters, true) ? (string)$_GET['filter'] : 'pending';
+// The Tires list's Reference focus (&focus=ref): every tire's reference (product) images only — their own tally and
+// state, the cross-tire overview on top, rows that open the tire's Reference view. &refstate= narrows the rows to one
+// state (denied = Needs changes, pending = To Review, allok = all approved, empty = no reference images yet).
+$focus    = (($_GET['focus'] ?? '') === 'ref') ? 'ref' : '';
+$refState = in_array($_GET['refstate'] ?? '', ['denied', 'pending', 'allok', 'empty'], true) ? (string)$_GET['refstate'] : '';
 
 $deepId   = max(0, (int)($_GET['asset'] ?? 0));
 $deepKind = in_array($_GET['kind'] ?? '', ['library', 'tire'], true) ? (string)$_GET['kind'] : '';
@@ -480,6 +491,55 @@ if (!function_exists('assetsCountsLine')) {
     }
 }
 
+/**
+ * One kind's tally (Reference or Series): "1 to review · 3 approved · 2 need changes" — zero parts left out except
+ * "approved"; the client reads its denied ones as its Sent back. '' when the kind has no images.
+ */
+if (!function_exists('assetsTallyText')) {
+    function assetsTallyText(array $c, bool $admin): string {
+        $p = (int)($c['pending'] ?? 0); $a = (int)($c['approved'] ?? 0); $d = (int)($c['denied'] ?? 0);
+        if ($p + $a + $d === 0) return '';
+        $parts = [];
+        if ($p > 0) $parts[] = $p . ' to review';
+        $parts[] = $a . ' approved';
+        if ($d > 0) $parts[] = $d . ' ' . ($admin ? ($d === 1 ? 'needs changes' : 'need changes') : strtolower(sentBackLabel()));
+        return implode(' · ', $parts);
+    }
+}
+
+/** A tally line of the Tires list: "<b>Reference</b> 3 approved · 1 needs changes" (data-tally = reference | series). */
+if (!function_exists('assetsTallyHtml')) {
+    function assetsTallyHtml(string $kind, string $label, array $c, bool $admin, string $empty): string {
+        $text = assetsTallyText($c, $admin);
+        $state = function_exists('tireKindState') ? tireKindState($c) : assetsReviewState($c);
+        return '<span class="as-tally as-tally--' . esc($kind) . ' as-tally--' . esc($state) . '" data-tally="' . esc($kind) . '" data-tally-state="' . esc($state) . '"'
+             . ' data-tally-pending="' . (int)($c['pending'] ?? 0) . '" data-tally-approved="' . (int)($c['approved'] ?? 0) . '" data-tally-denied="' . (int)($c['denied'] ?? 0) . '">'
+             . '<span class="as-tally-label">' . esc($label) . '</span> ' . esc($text !== '' ? $text : $empty) . '</span>';
+    }
+}
+
+/**
+ * The state pill of one kind (Reference / Series): "All approved ✓" (green), "N need changes" (red), "N to review"
+ * (orange), "None yet" (gray). $prefix ('Reference · ') leads the text when the pill stands without its label.
+ */
+if (!function_exists('assetsKindPill')) {
+    function assetsKindPill(string $kind, array $c, bool $admin, string $prefix = ''): string {
+        $state = function_exists('tireKindState') ? tireKindState($c) : assetsReviewState($c);
+        $p = (int)($c['pending'] ?? 0); $d = (int)($c['denied'] ?? 0);
+        $attrs = ' data-kind-pill="' . esc($kind) . '" data-kind-state="' . esc($state) . '"';
+        switch ($state) {
+            case 'allok':
+                return '<span class="ui-pill ui-pill--nodot ui-pill--allok"' . $attrs . '>' . esc($prefix) . 'All approved ' . icon('checkmark') . '</span>';
+            case 'denied':
+                $word = $admin ? ($d === 1 ? 'needs changes' : 'need changes') : strtolower(sentBackLabel());
+                return '<span class="ui-pill ui-pill--nodot ui-pill--denied"' . $attrs . '>' . esc($prefix . $d . ' ' . $word) . '</span>';
+            case 'pending':
+                return '<span class="ui-pill ui-pill--nodot ui-pill--pending"' . $attrs . '>' . esc($prefix . $p . ' to review') . '</span>';
+        }
+        return '<span class="ui-pill ui-pill--nodot"' . $attrs . '>' . esc($prefix . 'None yet') . '</span>';
+    }
+}
+
 /** Normalised media descriptor for a library or tire row — neither table has a media_type column, so video-ness is by extension (spec §6). */
 if (!function_exists('assetMediaMeta')) {
     function assetMediaMeta(string $url): array {
@@ -525,6 +585,10 @@ $seriesList  = [];      // tireSeriesForTire() rows for the open collection
 $seriesActive = null;   // the series the grid shows (null = Reference)
 $seriesKey   = '';      // 'ref' | '<id>' — the &series= value of the current view ('' when the feature is off)
 $seriesSummary = [];    // collections list: tire id → ['series' => n, 'pending' => n]
+$kindTallies = [];      // collections list: tireKindTallies() — tire id → ['reference' => {…}, 'series' => {…}]
+$listTallies = [];      // …of the tires the list shows (the client's list skips tires it cannot see)
+$kindTotals  = [];      // tireKindTotals($listTallies): the client's Reference / Series totals
+$refStateCounts = [];   // focus=ref: tires per reference state (denied | pending | allok | empty)
 $refStripRows = [];     // open collection: its reference images (series_id NULL) for the Reference strip
 $refCounts   = ['pending' => 0, 'approved' => 0, 'denied' => 0, 'total' => 0];
 $gridTotal   = 0;       // rows in the current filter/series (paging)
@@ -736,16 +800,18 @@ if ($view === 'library') {
         // first one at all (never a denied one for clients, never a video). $refCountOf = reference images the seat sees.
         $thumbs = [];
         $refCountOf = [];
+        $refRowsOf = [];        // focus=ref: each tire's reference images (the seat's), for the mini strip
         if ($collections) {
             $ids = array_map('intval', array_column($collections, 'id'));
             $ph  = implode(',', array_fill(0, count($ids), '?'));
             $refOnly = $seriesOn ? ' AND series_id IS NULL' : '';
-            $s = $pdo->prepare("SELECT tire_id, image_url, status FROM tire_images WHERE tire_id IN ($ph){$clientOnly}{$trTire}{$refOnly} ORDER BY tire_id, sort_order ASC, id ASC");
+            $s = $pdo->prepare("SELECT id, tire_id, image_url, status FROM tire_images WHERE tire_id IN ($ph){$clientOnly}{$trTire}{$refOnly} ORDER BY tire_id, sort_order ASC, id ASC");
             $s->execute($ids);
             $thumbApproved = [];
             foreach ($s->fetchAll() as $r) {
                 $tid = (int)$r['tire_id'];
                 $refCountOf[$tid] = ($refCountOf[$tid] ?? 0) + 1;
+                if ($focus === 'ref') $refRowsOf[$tid][] = $r;
                 if (!empty($thumbApproved[$tid]) || assetMediaMeta((string)$r['image_url'])['type'] === 'video') continue;
                 $isA = (string)$r['status'] === 'approved';
                 if (isset($thumbs[$tid]) && !$isA) continue;   // keep the first one until an approved one turns up
@@ -761,6 +827,18 @@ if ($view === 'library') {
                     $seriesSummary[$tid] = $sum;
                 }
             }
+        }
+        // Reference vs Series, per tire and for the whole client (tire-series-lib.php tireKindTallies(): ONE query).
+        // The client's Reference focus counts what it may act on like its list does (its denied ones = its Sent back).
+        $kindTallies = function_exists('tireKindTallies') ? tireKindTallies($pdo, $cid) : [];
+        $listTallies = array_intersect_key($kindTallies, array_flip(array_map('intval', array_column($collections, 'id'))));
+        $kindTotals  = function_exists('tireKindTotals') ? tireKindTotals($listTallies) : [];
+        $refStateCounts = ['denied' => 0, 'pending' => 0, 'allok' => 0, 'empty' => 0];
+        foreach ($listTallies as $t) { $refStateCounts[tireKindState($t['reference'])]++; }
+        if ($focus === 'ref' && $refState !== '') {
+            $collections = array_values(array_filter($collections, static function ($c) use ($listTallies, $refState) {
+                return tireKindState($listTallies[(int)$c['id']]['reference'] ?? []) === $refState;
+            }));
         }
     }
 }
@@ -901,12 +979,16 @@ $asMore = $isAdmin
                                                        'aria' => 'Export ' . cexpCountOf($cexpN, 'library:' . $cid) . ' open comments on the Library', 'attrs' => ['data-library-cexp' => '']]) : '' ?>
     <?= $asMore ?>
 </div>
-<?php elseif (($redoChip !== '' || $asMore !== '') && $view === 'collections'): // the Tires list: the Redo chip on its own (+ the ⋯ menu) ?>
-<div class="as-controls"><nav class="as-filters" aria-label="Queues"><?= $redoChip ?></nav><?= $asMore ?></div>
-<?php elseif (!$isAdmin && $view === 'collections'): // the client's Tires list: every tire · its Sent back (all tires) ?>
+<?php elseif (($redoChip !== '' || $asMore !== '') && $view === 'collections'): // the Tires list: All · Reference images (the focus), the Redo chip (+ the ⋯ menu) ?>
+<div class="as-controls"><nav class="as-filters" aria-label="Queues">
+  <a class="as-chip<?= $focus === '' ? ' is-active' : '' ?>" href="<?= esc(clientUrl('assets.php', ['view' => 'collections'])) ?>"<?= $focus === '' ? ' aria-current="page"' : '' ?> data-focus-chip="all"><?= esc('All ' . strtolower($collectionsLabel)) ?></a>
+  <a class="as-chip<?= $focus === 'ref' ? ' is-active' : '' ?>" href="<?= esc(clientUrl('assets.php', ['view' => 'collections', 'focus' => 'ref'])) ?>"<?= $focus === 'ref' ? ' aria-current="page"' : '' ?> data-focus-chip="ref" title="Every tire's reference (product) images only, counted apart from the series">Reference images<?= !empty($kindTotals['reference']['denied']) ? '<span class="as-chip-count as-chip-count--denied" data-focus-ref-denied>' . (int)$kindTotals['reference']['denied'] . '</span>' : '' ?></a>
+  <?= $redoChip ?></nav><?= $asMore ?></div>
+<?php elseif (!$isAdmin && $view === 'collections'): // the client's Tires list: every tire · Reference images · its Sent back (all tires) ?>
 <div class="as-controls">
   <nav class="as-filters" aria-label="<?= esc($collectionsLabel) ?>" data-sentback-chips>
-    <a class="as-chip<?= !$sentBackMode ? ' is-active' : '' ?>" href="<?= esc(clientUrl('assets.php', ['view' => 'collections'])) ?>"<?= !$sentBackMode ? ' aria-current="page"' : '' ?>><?= esc('All ' . strtolower($collectionsLabel)) ?></a>
+    <a class="as-chip<?= !$sentBackMode && $focus === '' ? ' is-active' : '' ?>" href="<?= esc(clientUrl('assets.php', ['view' => 'collections'])) ?>"<?= !$sentBackMode && $focus === '' ? ' aria-current="page"' : '' ?> data-focus-chip="all"><?= esc('All ' . strtolower($collectionsLabel)) ?></a>
+    <a class="as-chip<?= !$sentBackMode && $focus === 'ref' ? ' is-active' : '' ?>" href="<?= esc(clientUrl('assets.php', ['view' => 'collections', 'focus' => 'ref'])) ?>"<?= !$sentBackMode && $focus === 'ref' ? ' aria-current="page"' : '' ?> data-focus-chip="ref">Reference images</a>
     <a class="as-chip<?= $sentBackMode ? ' is-active' : '' ?>" href="<?= esc(clientUrl('assets.php', ['view' => 'collections', 'filter' => 'denied'])) ?>"<?= $sentBackMode ? ' aria-current="page"' : '' ?> data-sentback-chip>
       <?= esc(sentBackLabel()) ?><span class="as-chip-count" data-count="denied"><?= (int)$sbChip ?></span>
     </a>
@@ -936,28 +1018,58 @@ $asMore = $isAdmin
 
 <?php elseif ($view === 'collections' && !$collection): ?>
 
+  <?php if ($focus === 'ref'): // ---- Reference focus: the overview of every tire's reference (product) images ----
+    $rt = $kindTotals['reference'] ?? ['pending' => 0, 'approved' => 0, 'denied' => 0, 'total' => 0];
+    $nTires = array_sum($refStateCounts);
+    $stateChips = [
+        ''        => ['All', $nTires],
+        'denied'  => [$isAdmin ? 'Needs changes' : sentBackLabel(), (int)($refStateCounts['denied'] ?? 0)],
+        'pending' => ['To Review', (int)($refStateCounts['pending'] ?? 0)],
+        'allok'   => ['All approved', (int)($refStateCounts['allok'] ?? 0)],
+        'empty'   => ['None yet', (int)($refStateCounts['empty'] ?? 0)],
+    ];
+    $nRefOpen = cexpCountOf($cexpN, 'refs:' . $cid);
+  ?>
+    <section class="as-refsum" aria-labelledby="asRefSumTitle" data-ref-overview
+             data-ref-pending="<?= (int)$rt['pending'] ?>" data-ref-approved="<?= (int)$rt['approved'] ?>" data-ref-denied="<?= (int)$rt['denied'] ?>">
+      <div class="as-refsum-head">
+        <div class="as-refsum-body">
+          <p class="as-reference-label">Reference images · <?= $nTires ?> <?= esc(strtolower($collectionsLabel)) ?></p>
+          <h2 class="as-refsum-title" id="asRefSumTitle"><?= esc(assetsTallyText($rt, $isAdmin) ?: 'No reference images yet') ?></h2>
+          <p class="as-reference-hint">The product photos of each <?= esc(strtolower(rtrim($collectionsLabel, 's'))) ?> — counted apart from the series renders.</p>
+        </div>
+        <?= commentExportPackButton(['count' => $nRefOpen, 'area' => 'reference', 'label' => 'Export ({n})', 'class' => 'as-refsum-cexp',
+                                     'aria' => 'Export ' . $nRefOpen . ' open comments on the reference images of every ' . strtolower(rtrim($collectionsLabel, 's')), 'attrs' => ['data-refs-cexp' => '']]) ?>
+      </div>
+      <nav class="as-filters as-refsum-states" aria-label="Reference state" data-ref-states>
+        <?php foreach ($stateChips as $k => [$lbl, $n]): $on = $refState === $k; ?>
+          <a class="as-chip<?= $on ? ' is-active' : '' ?>" href="<?= esc(clientUrl('assets.php', ['view' => 'collections', 'focus' => 'ref', 'refstate' => $k !== '' ? $k : null])) ?>"<?= $on ? ' aria-current="page"' : '' ?> data-ref-state-chip="<?= esc($k !== '' ? $k : 'all') ?>">
+            <?= esc($lbl) ?><span class="as-chip-count"><?= (int)$n ?></span>
+          </a>
+        <?php endforeach; ?>
+      </nav>
+    </section>
+  <?php endif; ?>
+
   <?php if (!$collections): ?>
     <div class="ui-empty as-empty" data-tires-empty>
-      <p>No <?= esc(strtolower($collectionsLabel)) ?> yet.</p>
-      <?php if ($newTireUrl !== ''): ?>
-        <a class="ui-btn ui-btn--tinted" href="<?= esc($newTireUrl) ?>"><?= icon('plus') ?><span>New tire</span></a>
+      <?php if ($focus === 'ref' && $refState !== ''): ?>
+        <p>No <?= esc(strtolower($collectionsLabel)) ?> in this state.</p>
+      <?php else: ?>
+        <p>No <?= esc(strtolower($collectionsLabel)) ?> yet.</p>
+        <?php if ($newTireUrl !== ''): ?>
+          <a class="ui-btn ui-btn--tinted" href="<?= esc($newTireUrl) ?>"><?= icon('plus') ?><span>New tire</span></a>
+        <?php endif; ?>
       <?php endif; ?>
     </div>
   <?php else: ?>
-    <?= insetListOpen('', ['class' => 'as-collections', 'listClass' => 'as-collection-list']) ?>
+    <?= insetListOpen('', ['class' => 'as-collections' . ($focus === 'ref' ? ' as-collections--ref' : ''), 'listClass' => 'as-collection-list']) ?>
     <?php foreach ($collections as $c):
         $tid = (int)$c['id'];
         $p = (int)$c['pending_count']; $a = (int)$c['approved_count']; $d = (int)$c['denied_count'];
-        $parts = [$p . ' to review', $a . ' approved'];
-        if ($isAdmin && $d > 0) $parts[] = $d . ' needs changes';       // client counts exclude denied…
-        if (!$isAdmin && $d > 0) $parts[] = $d . ' ' . strtolower(sentBackLabel());   // …and name them as its Sent back
-        if ((int)$c['total_count'] === 0) $parts = ['No images yet'];
-        if ($seriesOn && (int)$c['total_count'] > 0) {                   // "2 reference" — the tire's own images, apart from the renders
-            array_unshift($parts, (int)($refCountOf[$tid] ?? 0) . ' reference');
-        }
-        if (!empty($seriesSummary[$tid]['series'])) {                    // "3 series · 2 reference · 24 to review · 40 approved"
-            array_unshift($parts, (int)$seriesSummary[$tid]['series'] . ' series');
-        }
+        $kt  = $listTallies[$tid] ?? ['reference' => ['pending' => 0, 'approved' => 0, 'denied' => 0, 'total' => 0], 'series' => ['pending' => 0, 'approved' => 0, 'denied' => 0, 'total' => 0]];
+        $rc  = $kt['reference']; $sc = $kt['series'];
+        $nSeries = (int)($seriesSummary[$tid]['series'] ?? 0);
         $thumb = isset($thumbs[$tid])
             ? pvImg($thumbs[$tid], 'sm', ['sizes' => pvSizes('row')])
             : icon('photo');
@@ -965,32 +1077,88 @@ $asMore = $isAdmin
         $driveGlyph = !empty($seriesSummary[$tid]['drive'])
             ? '<span class="as-collection-drive" data-collection-drive title="Also in Google Drive" aria-label="Also in Google Drive">' . icon('drive') . '</span>'
             : '';
-        // Admin: a tire with nothing left to review and every image approved gets "All approved ✓"; one with Needs
-        // changes outstanding a red count — so neither reads like an empty tire ("No images yet").
-        $state = assetsReviewState(['pending' => $p, 'approved' => $a, 'denied' => $d, 'total' => (int)$c['total_count']]);
-        $stateHtml = '';
-        if ($isAdmin && $state === 'allok')  $stateHtml = assetsAllOkHtml('tire');
-        if ($isAdmin && $state === 'denied') $stateHtml = '<span class="ui-pill ui-pill--nodot ui-pill--denied" data-tire-denied>' . $d . ' need' . ($d === 1 ? 's' : '') . ' changes</span>';
-        // Admin: "Export N open" — this tire's open comments as a bot pack, beside the row's link (never inside it; it
-        // takes the chevron's place at the row's end)
-        $nOpen = cexpCountOf($cexpN, 'tire:' . $tid);
-        $cexpBtn = commentExportPackButton(['count' => $nOpen, 'tire' => $tid, 'class' => 'as-collection-cexp',
-                                            'aria' => 'Export ' . $nOpen . ' open comments on ' . $c['name'], 'attrs' => ['data-tire-cexp' => $tid]]);
-        $rowHtml = insetRow([
-            'href'     => clientUrl('assets.php', ['view' => 'collections', 'item' => $tid]),
-            'leading'  => $thumb,
-            'title'    => (string)$c['name'],
-            'subtitle' => implode(' · ', $parts),
-            'trailing' => $driveGlyph . $stateHtml . ($p > 0 ? '<span class="ui-badge">' . ($p > 99 ? '99+' : $p) . '</span>' : ''),
-            'chevron'  => $cexpBtn === '',
-            'attrs'    => ['id' => 'collection-' . $tid, 'data-collection' => $tid],
-        ]);
+        if ($focus === 'ref') {
+            // Reference focus: the reference tally, the reference images themselves (≤ 8, a status dot each), the
+            // reference state; the row opens the tire's Reference view.
+            $subtitle = assetsTallyHtml('reference', 'Reference', $rc, $isAdmin, 'No reference images yet');
+            $mini = array_slice($refRowsOf[$tid] ?? [], 0, 8);
+            if ($mini) {
+                $subtitle .= '<span class="as-refmini" data-ref-mini aria-hidden="true">';
+                foreach ($mini as $r) {
+                    $src = $seriesOn ? assetsRootUrl((string)tireImageSrc($r)) : basePath() . '/' . ltrim((string)$r['image_url'], '/');
+                    $isVid = assetMediaMeta((string)$r['image_url'])['type'] === 'video';
+                    $subtitle .= '<span class="as-refmini-tile as-refmini-tile--' . esc((string)$r['status']) . '" data-ref-mini-tile="' . (int)$r['id'] . '" data-status="' . esc((string)$r['status']) . '">'
+                               . ($isVid ? icon('play') : pvImg($src, 'sm', ['sizes' => '28px']))
+                               . '<i class="ui-dot ui-dot--' . esc((string)$r['status']) . '"></i></span>';
+                }
+                $subtitle .= '</span>';
+            }
+            $stateHtml = assetsKindPill('reference', $rc, $isAdmin);
+            $rp = (int)$rc['pending'];
+            $nOpen = cexpCountOf($cexpN, 'ref:' . $tid);
+            $cexpBtn = commentExportPackButton(['count' => $nOpen, 'tire' => $tid, 'series' => 'ref', 'class' => 'as-collection-cexp',
+                                                'aria' => 'Export ' . $nOpen . ' open comments on the reference images of ' . $c['name'], 'attrs' => ['data-tire-cexp' => $tid]]);
+            $rowHtml = insetRow([
+                'href'        => clientUrl('assets.php', ['view' => 'collections', 'item' => $tid, 'series' => $seriesOn ? 'ref' : null, 'filter' => $rc['pending'] > 0 ? null : ($rc['denied'] > 0 && $isAdmin ? 'denied' : 'approved')]),
+                'leading'     => $thumb,
+                'title'       => (string)$c['name'],
+                'subtitle'    => $subtitle,
+                'rawSubtitle' => true,
+                'trailing'    => $stateHtml . ($rp > 0 ? '<span class="ui-badge" title="' . esc($rp . ' reference ' . ($rp === 1 ? 'image' : 'images') . ' to review') . '">' . ($rp > 99 ? '99+' : $rp) . '</span>' : ''),
+                'chevron'     => $cexpBtn === '',
+                'attrs'       => ['id' => 'collection-' . $tid, 'data-collection' => $tid, 'data-ref-row' => tireKindState($rc)],
+            ]);
+        } else {
+            if ($seriesOn && (int)$c['total_count'] > 0) {
+                // Reference and Series apart, a line each: "Reference 3 approved · 1 needs changes" /
+                // "2 series 4 to review · 40 approved · 42 need changes" — never one mixed number.
+                $subtitle = assetsTallyHtml('reference', 'Reference', $rc, $isAdmin, 'none yet');
+                if ($nSeries > 0 || (int)$sc['total'] > 0) {
+                    $subtitle .= assetsTallyHtml('series', $nSeries > 0 ? $nSeries . ' series' : 'Series', $sc, $isAdmin, 'no images yet');
+                }
+            } else {
+                $parts = [$p . ' to review', $a . ' approved'];
+                if ($isAdmin && $d > 0) $parts[] = $d . ' needs changes';       // client counts exclude denied…
+                if (!$isAdmin && $d > 0) $parts[] = $d . ' ' . strtolower(sentBackLabel());   // …and name them as its Sent back
+                if ((int)$c['total_count'] === 0) $parts = ['No images yet'];
+                if ($nSeries > 0) array_unshift($parts, $nSeries . ' series');
+                $subtitle = esc(implode(' · ', $parts));
+            }
+            // Admin: a tire with nothing left to review and every image approved gets "All approved ✓"; Needs changes
+            // outstanding a red "Needs changes" — its numbers are in the Reference / Series lines (never one mixed count,
+            // so a series' rework never reads as the product images'), and neither reads like an empty tire.
+            $state = assetsReviewState(['pending' => $p, 'approved' => $a, 'denied' => $d, 'total' => (int)$c['total_count']]);
+            $stateHtml = '';
+            if ($isAdmin && $state === 'allok') $stateHtml = assetsAllOkHtml('tire');
+            if ($isAdmin && $state === 'denied') {
+                $dTitle = $seriesOn ? (int)$rc['denied'] . ' reference · ' . (int)$sc['denied'] . ' series image' . ((int)$sc['denied'] === 1 ? '' : 's') . ' need changes'
+                                    : $d . ' image' . ($d === 1 ? '' : 's') . ' need changes';
+                $stateHtml = '<span class="ui-pill ui-pill--nodot ui-pill--denied" data-tire-denied data-ref-denied="' . (int)$rc['denied'] . '" data-series-denied="' . (int)$sc['denied'] . '"'
+                           . ' title="' . esc($dTitle) . '">Needs changes</span>';
+            }
+            // Admin: "Export N open" — this tire's open comments as a bot pack, beside the row's link (never inside it; it
+            // takes the chevron's place at the row's end)
+            $nOpen = cexpCountOf($cexpN, 'tire:' . $tid);
+            $cexpBtn = commentExportPackButton(['count' => $nOpen, 'tire' => $tid, 'class' => 'as-collection-cexp',
+                                                'aria' => 'Export ' . $nOpen . ' open comments on ' . $c['name'], 'attrs' => ['data-tire-cexp' => $tid]]);
+            $badgeTitle = $seriesOn ? ((int)$rc['pending'] . ' reference · ' . (int)$sc['pending'] . ' series to review') : ($p . ' to review');
+            $rowHtml = insetRow([
+                'href'        => clientUrl('assets.php', ['view' => 'collections', 'item' => $tid]),
+                'leading'     => $thumb,
+                'title'       => (string)$c['name'],
+                'subtitle'    => $subtitle,
+                'rawSubtitle' => true,
+                'trailing'    => $driveGlyph . $stateHtml . ($p > 0 ? '<span class="ui-badge" title="' . esc($badgeTitle) . '">' . ($p > 99 ? '99+' : $p) . '</span>' : ''),
+                'chevron'     => $cexpBtn === '',
+                'attrs'       => ['id' => 'collection-' . $tid, 'data-collection' => $tid],
+            ]);
+        }
         if ($cexpBtn !== '' && substr($rowHtml, 0, 4) === '<li>' && substr($rowHtml, -5) === '</li>') {
             $rowHtml = '<li class="as-collection-item has-cexp">' . substr($rowHtml, 4, -5) . $cexpBtn . '</li>';
         }
         echo $rowHtml;
     endforeach; ?>
-    <?= insetListClose() ?>
+    <?= insetListClose($focus === 'ref' ? 'Reference images = each ' . strtolower(rtrim($collectionsLabel, 's')) . '’s own product photos (the Reference card on top of its page). Series renders are not counted here.' : '') ?>
   <?php endif; ?>
 
 <?php else: ?>
@@ -1031,15 +1199,36 @@ $asMore = $isAdmin
       }
       $tireState = assetsReviewState($tireAll);
     ?>
+      <?php
+        // Reference vs Series apart (a line each): the product images' state never hides behind the renders' numbers.
+        $kindRef = $seriesOn ? $refCounts : $tireAll;
+        $kindSer = ['pending' => 0, 'approved' => 0, 'denied' => 0, 'total' => 0];
+        foreach ($seriesList as $sr) { foreach ($kindSer as $k => $v) $kindSer[$k] = $v + (int)($sr['counts'][$k] ?? 0); }
+        $refOnlyFilter = (int)$kindRef['denied'] > 0 ? 'denied' : ((int)$kindRef['pending'] > 0 ? 'pending' : 'approved');
+        $refOnlyUrl = ($seriesOn && $seriesList) ? assetsUrl(['series' => 'ref', 'filter' => $refOnlyFilter, 'offset' => null, 'type' => null]) : '';
+      ?>
       <div class="as-tire-state as-tire-state--<?= esc($tireState) ?>" data-tire-state="<?= esc($tireState) ?>">
         <?php if ($tireState === 'allok'): ?>
           <?= assetsAllOkHtml('page') ?><span class="as-tire-state-text">Nothing left to review — all <?= (int)$tireAll['approved'] ?> image<?= (int)$tireAll['approved'] === 1 ? '' : 's' ?> approved.</span>
-        <?php elseif ($tireState === 'denied'): ?>
-          <span class="ui-pill ui-pill--denied">Needs changes</span><span class="as-tire-state-text"><?= (int)$tireAll['denied'] ?> image<?= (int)$tireAll['denied'] === 1 ? '' : 's' ?> waiting on Joust<?= (int)$tireAll['pending'] > 0 ? ' · ' . (int)$tireAll['pending'] . ' to review' : '' ?>.</span>
-        <?php elseif ($tireState === 'pending'): ?>
-          <span class="ui-pill ui-pill--pending">To Review</span><span class="as-tire-state-text"><?= (int)$tireAll['pending'] ?> image<?= (int)$tireAll['pending'] === 1 ? '' : 's' ?> waiting on <?= esc($client['name']) ?>.</span>
-        <?php else: ?>
+        <?php elseif ($tireState === 'empty'): ?>
           <span class="ui-pill">No images yet</span>
+        <?php endif; ?>
+        <?php if ($tireState !== 'empty'): ?>
+          <div class="as-tire-kinds" data-tire-kinds>
+            <p class="as-tire-kind" data-tire-kind="reference" data-kind-state="<?= esc(tireKindState($kindRef)) ?>"
+               data-kind-pending="<?= (int)$kindRef['pending'] ?>" data-kind-approved="<?= (int)$kindRef['approved'] ?>" data-kind-denied="<?= (int)$kindRef['denied'] ?>">
+              <span class="as-tire-kind-name">Reference images</span><?= assetsKindPill('reference', $kindRef, true) ?>
+              <span class="as-tire-kind-text"><?= esc(assetsTallyText($kindRef, true) ?: 'None yet — add photos of the real tire.') ?></span>
+              <?php if ($refOnlyUrl !== '' && (int)$kindRef['total'] > 0): ?><a class="as-tire-kind-link" href="<?= esc($refOnlyUrl) ?>" data-ref-only-link>Show only these</a><?php endif; ?>
+            </p>
+            <?php if ($seriesOn && ($seriesList || (int)$kindSer['total'] > 0)): ?>
+              <p class="as-tire-kind" data-tire-kind="series" data-kind-state="<?= esc(tireKindState($kindSer)) ?>"
+                 data-kind-pending="<?= (int)$kindSer['pending'] ?>" data-kind-approved="<?= (int)$kindSer['approved'] ?>" data-kind-denied="<?= (int)$kindSer['denied'] ?>">
+                <span class="as-tire-kind-name">Series images<?= count($seriesList) > 1 ? ' · ' . count($seriesList) . ' series' : '' ?></span><?= assetsKindPill('series', $kindSer, true) ?>
+                <span class="as-tire-kind-text"><?= esc(assetsTallyText($kindSer, true) ?: 'No images yet') ?></span>
+              </p>
+            <?php endif; ?>
+          </div>
         <?php endif; ?>
         <?php $nTire = cexpCountOf($cexpN, 'tire:' . $itemId);   // the whole tire's open comments as a bot pack ?>
         <?= commentExportPackButton(['count' => $nTire, 'tire' => $itemId, 'label' => 'Export open comments ({n})', 'class' => 'as-tire-cexp',
@@ -1267,7 +1456,7 @@ if ($seriesOn && $collection) {
         'type'       => $typeKey,
         'typeCounts' => $showType ? $typeCounts : null,
         'list'    => array_map(static function ($sr) use ($videoCounts) {
-            return ['id' => (int)$sr['id'], 'name' => (string)$sr['name'], 'counts' => $sr['counts'] ?? [], 'drive_url' => !empty($sr['drive_url']) ? (string)$sr['drive_url'] : null,
+            return ['id' => (int)$sr['id'], 'name' => (string)$sr['name'], 'folder' => tireSeriesFolderName($sr), 'counts' => $sr['counts'] ?? [], 'drive_url' => !empty($sr['drive_url']) ? (string)$sr['drive_url'] : null,
                     'videos' => $videoCounts['series'][(int)$sr['id']] ?? ['pending' => 0, 'approved' => 0, 'denied' => 0, 'total' => 0]];
         }, $seriesList),
     ];

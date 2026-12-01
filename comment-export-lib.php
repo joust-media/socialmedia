@@ -24,7 +24,8 @@
  *
  * ── Scope ─────────────────────────────────────────────────────────────────────────────────────────────────────────
  *   one client (or every client) → optionally one part of it: tire=<id> (its series renders, reference images and
- *   series threads), + series=<id> | ref, or area=library | posts | tires. A tire / series always pins its own client
+ *   series threads), + series=<id> | ref, or area=library | posts | tires | reference (= the reference images of every
+ *   tire, never a render or a series thread — the Tires list's Reference focus). A tire / series always pins its own client
  *   (cexpResolveScope(); another client's → 404 in comment-export.php).
  *
  * ── Formats ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -76,7 +77,9 @@ if (!function_exists('cexpOptions')) {
         $series = $series === 'ref' ? 'ref' : (ctype_digit($series) && (int)$series > 0 ? (int)$series : '');
         if ($tire <= 0 && $series === 'ref') $series = '';   // the Reference set belongs to a tire
         $area = strtolower(trim((string)($raw['area'] ?? '')));
-        if (!in_array($area, ['tires', 'library', 'posts'], true)) $area = '';
+        if (!in_array($area, ['tires', 'library', 'posts', 'reference'], true)) $area = '';
+        // area=reference = the reference (product) images of EVERY tire of the client; with a tire it is that tire's Reference set
+        if ($area === 'reference' && $tire > 0 && $series === '') $series = 'ref';
         if ($tire > 0 || $series !== '') $area = 'tires';
         return [
             'scope'    => strtolower(trim((string)($raw['scope'] ?? ''))) === 'all' ? 'all' : 'client',
@@ -154,6 +157,7 @@ if (!function_exists('cexpScopePath')) {
         } elseif ($opts['area'] === 'library') $p[] = 'Library';
         elseif ($opts['area'] === 'posts') $p[] = 'Posts';
         elseif ($opts['area'] === 'tires') $p[] = 'Tires';
+        elseif ($opts['area'] === 'reference') $p[] = 'Reference images (every tire)';
         return $p;
     }
 }
@@ -303,7 +307,8 @@ if (!function_exists('cexpCollect')) {
         // ---- every visible-or-internal comment on an image type, one query (the thread facts need all of them) ----
         $editOn = function_exists('commentEditReady') && commentEditReady($pdo);
         // the part of the client (cexpOptions(): tire / series / area) narrows the types read at all
-        $types = ['tires' => ['tire_image', 'tire_series'], 'library' => ['library_image'], 'posts' => ['post']][$opts['area']] ?? cexpTypes();
+        $types = ['tires' => ['tire_image', 'tire_series'], 'reference' => ['tire_image'], 'library' => ['library_image'], 'posts' => ['post']][$opts['area']] ?? cexpTypes();
+        $refArea = $opts['area'] === 'reference';   // every tire's reference images, no render, no series thread
         $tireOnly = (int)$opts['tire']; $seriesOnly = $opts['series'];   // 0 / '' = any
         $sql = "SELECT a.id, a.company_id, a.entity_type, a.entity_id, a.actor, a.detail, a.created_at"
              . (function_exists('activityAuthorCols') ? activityAuthorCols($pdo, 'a') : ', NULL AS author_user_id, 0 AS internal, NULL AS client_contact_id')
@@ -362,7 +367,7 @@ if (!function_exists('cexpCollect')) {
                 if (!isset($companies[$co])) continue;
                 $sidOf = $r['series_id'] !== null ? (int)$r['series_id'] : 0;
                 if ($tireOnly > 0 && (int)$r['tire_id'] !== $tireOnly) continue;                // scoped to one tire …
-                if ($seriesOnly === 'ref' && $sidOf !== 0) continue;                             // … its reference images
+                if (($seriesOnly === 'ref' || $refArea) && $sidOf !== 0) continue;               // … its (every tire's) reference images
                 if (is_int($seriesOnly) && $sidOf !== $seriesOnly) continue;                     // … or one series
                 $url = (string)$r['image_url'];
                 $src = function_exists('tireImageSrc') ? tireImageSrc($r) : $url;
@@ -843,7 +848,7 @@ if (!function_exists('cexpBucketKeys')) {
             $k[] = 'tires:' . $co;
             $k[] = 'tire:' . (int)$it['tire_id'];
             if ($it['type'] === 'tire_series' || (int)$it['series_id'] > 0) $k[] = 'series:' . (int)$it['series_id'];
-            else $k[] = 'ref:' . (int)$it['tire_id'];
+            else { $k[] = 'ref:' . (int)$it['tire_id']; $k[] = 'refs:' . $co; }   // refs: every tire's reference images (area=reference)
         } elseif ($it['type'] === 'library_image') $k[] = 'library:' . $co;
         else $k[] = 'posts:' . $co;
         return $k;

@@ -123,7 +123,11 @@ stest('Assets (Library) + Tires (every tire, one tire, series renders and refere
     $tp = (int)q1("SELECT COUNT(*) FROM tire_images WHERE tire_id = 1 AND status = 'pending'");
     has($one, '<span class="as-chip-count" data-count="pending">' . $tp . '</span>', 'the To Review chip counts this tire');
     // the Tires list mentions the sent-back images per tire; a grid never shows them
-    has(get('assets.php?client=kenda&view=collections', 'client')['body'], ' · 3 sent back', 'tire 1: its sent-back count');
+    // …reference (product) images and series renders apart (tireKindTallies(); tests/smoke/31-reference-tallies.php)
+    $tl = get('assets.php?client=kenda&view=collections', 'client')['body'];
+    ok((bool)preg_match('#data-tally="reference" data-tally-state="denied" data-tally-pending="0" data-tally-approved="2" data-tally-denied="1"#', $tl), 'tire 1: its sent-back reference image');
+    has($tl, '2 approved · 1 sent back', 'tire 1: the reference line');
+    has($tl, '10 approved · 2 sent back', 'tire 1: the series line');
     hasNot(get('assets.php?client=kenda&view=collections&item=1&series=1&filter=pending', 'client')['body'], 'data-id="9"', 'the grids keep them out');
 });
 

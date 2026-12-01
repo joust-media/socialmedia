@@ -3,7 +3,7 @@
 
    App.commentExport
      .open({scope: 'client' | 'all', filter: 'open' | 'waiting' | 'all', format: 'botpack' | 'csv' | 'zip' | 'html',
-            client, clientName (another client than the page's), tire, series (id | 'ref'), area (tires | library | posts)})
+            client, clientName (another client than the page's), tire, series (id | 'ref'), area (tires | library | posts | reference = every tire's reference images)})
                        the export sheet (its own root, #cexpSheet — it opens on every admin page, above the viewer):
                        Clients (this client · All clients) — or, narrowed to a tire / series / the Library, its path
                        ("Kenda Tires › Klever AT2 › Series 1") with "Whole client"; Which comments (Open · Waiting on

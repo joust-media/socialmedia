@@ -687,3 +687,49 @@ video.ui-viewer-media { width: 100%; background: #000; touch-action: auto; }
   .as-collection-item.has-cexp .ui-row-trailing .ui-pill { display: none; }
   .as-collection-cexp { margin-right: 10px; }
 }
+
+/* ---------------------------------------------------------------------
+   Reference vs Series (tireKindTallies(), tire-series-lib.php): the Tires list's two tally lines, the Reference focus
+   (&focus=ref — the overview card + state chips + mini strips) and the tire page's two state lines (admin).
+   --------------------------------------------------------------------- */
+.as-tally { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.as-tally-label { font-weight: 600; color: var(--label-primary); }
+.as-tally--denied .as-tally-label { color: var(--deny); }   /* the label carries the state where the pills give way (phones) */
+.as-tally--allok .as-tally-label { color: var(--approve); }
+.as-chip-count--denied { background: var(--deny); color: #fff; }
+.as-refsum {
+  max-width: var(--content-w); margin: 0 0 16px; padding: 12px 14px;
+  background: var(--bg-elevated); border-radius: 16px; box-shadow: var(--shadow-card);
+}
+.as-refsum-head { display: flex; align-items: flex-start; gap: 12px; }
+.as-refsum-body { flex: 1 1 auto; min-width: 0; }
+.as-refsum-title { margin: 2px 0 0; font-size: var(--text-headline); line-height: var(--lh-headline); font-weight: 600; font-variant-numeric: tabular-nums; }
+.as-refsum-states { margin-top: 10px; }
+.as-refsum-cexp { flex: 0 0 auto; }
+.as-refmini { display: flex; gap: 4px; margin-top: 4px; overflow: hidden; }
+.as-refmini-tile {
+  position: relative; flex: 0 0 auto; width: 28px; height: 28px; border-radius: 6px; overflow: hidden;
+  background: var(--fill-tertiary); box-shadow: inset 0 0 0 0.5px var(--separator);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.as-refmini-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.as-refmini-tile .ui-icon { width: 12px; height: 12px; color: var(--label-tertiary); }
+.as-refmini-tile .ui-dot { position: absolute; right: 2px; bottom: 2px; width: 7px; height: 7px; box-shadow: 0 0 0 1.5px var(--bg-elevated); }
+.as-refmini-tile--denied { box-shadow: inset 0 0 0 2px var(--deny); }
+.as-collections--ref .ui-row-trailing .ui-pill { margin-right: 4px; }
+.as-tire-kinds { flex: 1 1 100%; display: flex; flex-direction: column; gap: 4px; }
+.as-tire-kind { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.as-tire-kind-name { font-weight: 600; color: var(--label-primary); min-width: 118px; }
+.as-tire-kind-text { font-variant-numeric: tabular-nums; }
+.as-tire-kind-link { font-weight: 600; }
+@media (max-width: 600px) {
+  .as-refsum-head { flex-direction: column; }
+  /* phones: a tally wraps rather than hiding its numbers behind an ellipsis; the row's state pill shrinks to its glyph
+     (✓ / a red dot — the coloured Reference / Series labels carry the words) so the name and the numbers keep the room */
+  .as-tally { white-space: normal; }
+  .as-collection-list .ui-row-trailing .ui-pill--allok, .as-collection-list .ui-row-trailing [data-tire-denied] { font-size: 0; gap: 0; padding: 5px; }
+  .as-collection-list .ui-row-trailing [data-tire-denied]::before { display: block; width: 8px; height: 8px; }
+  /* phones, Reference focus: the state pill gives way to the tally + the mini strip (the label's colour says the state) */
+  .as-collections--ref .ui-row-trailing .ui-pill { display: none; }
+  .as-tire-kind-name { min-width: 0; flex: 1 1 100%; }
+}
