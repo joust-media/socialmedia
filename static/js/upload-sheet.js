@@ -713,6 +713,7 @@
         App.chunkUpload.remember({ id: d.upload_id, kind: 'sheet', endpoint: j.endpoint, client: slug, name: file.name, size: file.size, type: file.type || '',
                                    fields: j.fields, dest: j.dest, label: label });
       },
+      onConverted: function (r) { j.conv = r; },   // a .MOV: converted to MP4, or why the original went up (the row says it)
       onProgress: function (p) { j.pct = p.pct; j.text = p.text; syncJob(j); },
       onRetry: function (r) { j.text = 'Connection hiccup — retrying that piece (' + r.attempt + ' of ' + r.max + ')…'; syncJob(j); }
     });
@@ -795,6 +796,8 @@
     var where = d.kind === 'post' ? (d.each ? 'Draft' : 'the post') : destLabel(d);
     var msg = d.kind === 'post' && d.each ? plural(c.done, 'draft post') + ' created' : plural(c.done, 'file') + ' uploaded to ' + where;
     if (c.failed) msg += ' · ' + c.failed + ' failed';
+    var kept = S.jobs.filter(function (j) { return j.state === 'done' && j.conv && !j.conv.converted && j.conv.note && !(j.result && j.result.server_converted); }).length;
+    if (kept) msg += ' · ' + plural(kept, '.MOV') + ' could not be converted to MP4 here and went up as is';
     return { ok: c.done, failed: c.failed, message: msg, url: destUrl(d), linkLabel: d.kind === 'post' ? 'Open Draft' : 'View' };
   }
   /** New post (one post): the parked files → the New post pop-up as slides, in the order they were chosen. */
@@ -817,19 +820,19 @@
     var row = R && $('[data-us-job="' + j.id + '"]', R);
     if (!row) return;
     var fill = $('.us-row-fill', row); if (fill) fill.style.transform = 'translateX(' + (j.pct - 100) + '%)';
-    var meta = $('.us-row-meta', row); if (meta) meta.textContent = j.text ? 'Uploading… ' + j.text : 'Uploading…';
+    var meta = $('.us-row-meta', row); if (meta) meta.textContent = j.text ? (/^Converting/.test(j.text) ? j.text : 'Uploading… ' + j.text) : 'Uploading…';
   }
   function jobMeta(j) {
     if (j.state === 'skipped') return esc('Left out — ' + j.note);
     if (j.state === 'queued') return 'Waiting…';
-    if (j.state === 'uploading') return esc(j.text ? (j.text.indexOf('Creating') === 0 || j.text.indexOf('Connection') === 0 ? j.text : 'Uploading… ' + j.text) : 'Uploading…');
+    if (j.state === 'uploading') return esc(j.text ? (/^(Creating|Connection|Converting)/.test(j.text) ? j.text : 'Uploading… ' + j.text) : 'Uploading…');
     if (j.state === 'cancelled') return 'Cancelled';
     if (j.state === 'failed') return esc(j.error) + (j.uploadId && j.retryable ? ' — Retry continues where it stopped.' : '');
     if (j.state === 'done') {
-      var d = j.dest;
-      if (d.kind === 'post' && d.each && j.post) return 'Draft post #' + esc(j.post.post_id) + ' created';
-      if (d.kind === 'post') return 'Uploaded — ready for the post';
-      return 'Uploaded · To Review';
+      var d = j.dest, c = j.conv, srv = j.result && j.result.server_converted, cv = c ? (c.converted ? ' · converted to MP4' : srv ? ' · converted to MP4 on the server' : (c.note ? ' · sent as the original .MOV (' + esc(c.note) + ')' : '')) : '';
+      if (d.kind === 'post' && d.each && j.post) return 'Draft post #' + esc(j.post.post_id) + ' created' + cv;
+      if (d.kind === 'post') return 'Uploaded — ready for the post' + cv;
+      return 'Uploaded · To Review' + cv;
     }
     return '';
   }

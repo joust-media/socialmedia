@@ -210,6 +210,10 @@ function tireUploadResolveSeries(PDO $pdo, array $tire, int $seriesId, string $n
  * (move_uploaded_file), false = a spool file (rename).
  */
 function tireUploadStore(PDO $pdo, array $company, array $tire, array $series, string $srcPath, string $origName, string $ext, bool $isVideo, string $batchId, bool $uploaded, array $extraReply = []): void {
+    if ($isVideo && $ext === 'mov') {   // the browser could not convert it; ffmpeg on this host can (else kept as is)
+        $n = videoServerNormalizeMov($srcPath, $origName, $ext, $uploaded);
+        if ($n['converted']) { $srcPath = $n['src']; $origName = $n['name']; $ext = 'mp4'; $uploaded = false; $extraReply += ['server_converted' => 'mov']; }
+    }
     $storage  = 'media';
     $mediaDir = tireSeriesFolderPath($company, $tire, $series);   // <root>/<slug [a-z0-9-]>/<folder: no slashes, no dot prefix>
     mediaMkdir($mediaDir, mediaRootPath());   // created folders 0755 whatever the umask; the chain up to media/ made traversable

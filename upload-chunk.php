@@ -137,6 +137,10 @@ function ucCheckNameSize(string $purpose, string $origName, int $size): array {
 function ucFinalize(PDO $pdo, array $t, string $src, string $origName, string $ext, bool $isVideo, string $mime, bool $uploaded, array $extra = []): void {
     global $ucDiscard;
     $purpose = (string)$t['purpose'];
+    if ($isVideo && $ext === 'mov') {   // the browser could not convert it; ffmpeg on this host can (else kept as is)
+        $n = videoServerNormalizeMov($src, $origName, $ext, $uploaded);
+        if ($n['converted']) { $src = $n['src']; $origName = $n['name']; $ext = 'mp4'; $mime = 'video/mp4'; $uploaded = false; $extra += ['server_converted' => 'mov']; }
+    }
     $client  = !$isVideo && previewClientRequested();   // the browser sends this image's previews: store without decoding
     previewClientDefer($client);
     if ($purpose === 'post' || $purpose === 'batch') {

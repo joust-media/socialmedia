@@ -930,7 +930,8 @@
         if (old && old.upload) { var ou = uploadById(old.upload); if (ou) cancelUpload(ou, true); }
         setReplace(null);
       } else S.slides.push(slide);
-      if (vid && /quicktime/i.test(f.type || '') || ext === 'mov') toast(f.name + ': .MOV plays inline in Safari only — Chrome and Firefox show an Open / Download card', null, 5000);
+      // A .MOV is converted to .MP4 before it uploads (chunk-upload.js App.movToMp4); a browser that can't gets the old note
+      if ((vid && /quicktime/i.test(f.type || '') || ext === 'mov') && !(App.movToMp4 && App.movToMp4.supported())) toast(f.name + ': .MOV plays inline in Safari only — Chrome and Firefox show an Open / Download card', null, 5000);
     });
     if (skipped) toast(skipped + ' file' + (skipped === 1 ? '' : 's') + ' left out — up to ' + MAX + ' slides per post', 'error', 4000);
     markDirty(); clearErrors('slides'); renderAll(); renderUploads();
@@ -995,7 +996,7 @@
   function slideByUpload(id) { for (var i = 0; i < S.slides.length; i++) if (S.slides[i].upload === id) return S.slides[i]; return null; }
   function syncUpload(u) {
     var row = $('[data-np-up="' + u.id + '"]', R);
-    if (row) { var fill = $('.np-up-fill', row); if (fill) fill.style.transform = 'translateX(' + (u.pct - 100) + '%)'; var st = $('.np-up-status', row); if (st) st.textContent = 'Uploading… ' + (u.text || u.pct + '%'); }
+    if (row) { var fill = $('.np-up-fill', row); if (fill) fill.style.transform = 'translateX(' + (u.pct - 100) + '%)'; var st = $('.np-up-status', row); if (st) st.textContent = /^Converting/.test(u.text || '') ? u.text : 'Uploading… ' + (u.text || u.pct + '%'); }
     var s = slideByUpload(u.id); if (s) { s.pct = u.pct; var li = $('[data-np-tray-list] [data-uid="' + s.uid + '"] .np-slide-progress span', R); if (li) li.style.transform = 'translateX(' + (u.pct - 100) + '%)'; }
     renderFooter();
   }
@@ -1013,7 +1014,7 @@
   function renderUploads() {
     var ul = $('[data-np-uplist]', R); if (!ul) return;
     ul.innerHTML = S.uploads.map(function (u) {
-      var status = u.state === 'done' ? 'Uploaded — in the slides above' : u.state === 'failed' ? u.error : u.state === 'queued' ? 'Waiting…' : 'Uploading… ' + (u.text || u.pct + '%');
+      var status = u.state === 'done' ? 'Uploaded — in the slides above' : u.state === 'failed' ? u.error : u.state === 'queued' ? 'Waiting…' : /^Converting/.test(u.text || '') ? u.text : 'Uploading… ' + (u.text || u.pct + '%');
       return '<li class="np-up' + (u.state === 'failed' ? ' is-failed' : '') + (u.state === 'done' ? ' is-done' : '') + '" data-np-up="' + u.id + '">'
         + '<span class="np-up-thumb">' + (u.thumb ? '<img src="' + esc(u.thumb) + '" alt="" decoding="async">' : (u.media === 'video' ? I.play : '')) + '</span>'
         + '<span class="np-up-body"><span class="np-up-name">' + esc(u.file.name) + '</span>'

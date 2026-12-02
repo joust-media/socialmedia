@@ -18,8 +18,14 @@
  *   library         uploadLibraryStore(): a file for the brand's Library — media/library/<slug>/<name>, a
  *                   'pending' library_images row (the same status syncLibraryImages() gives an FTP drop).
  *
+ *   .mov            a .MOV that reaches the server (the browser could not convert it — chunk-upload.js
+ *                   App.movToMp4) becomes an .mp4 here when ffmpeg is usable (video-convert-lib.php
+ *                   videoServerNormalizeMov(): ucFinalize, tireUploadStore, uploadReplaceApply, pageUploadStore),
+ *                   otherwise it is kept as uploaded.
+ *
  * Every function is function_exists-guarded and does no work at load.
  */
+require_once __DIR__ . '/video-convert-lib.php';
 
 if (!function_exists('uploadMaxBytes')) {
     /** The total-size cap per media type: images 50 MB, videos 4 GB (chunked; a single request is bounded by php.ini anyway). */
@@ -369,6 +375,10 @@ if (!function_exists('uploadReplaceApply')) {
      * uploads/ file is deleted. Returns ['code' => 200|404|500, 'body' => the JSON reply array].
      */
     function uploadReplaceApply(PDO $pdo, string $type, int $imageId, string $src, string $ext, bool $isVideo, bool $uploaded): array {
+        if ($isVideo && strtolower($ext) === 'mov') {   // ffmpeg on this host → the replacement is stored as .mp4
+            $n = videoServerNormalizeMov($src, 'replace.mov', $ext, $uploaded);
+            $src = $n['src']; $ext = $n['ext']; $uploaded = $n['uploaded'];
+        }
         if ($type === 'library') return uploadReplaceLibrary($pdo, $imageId, $src, $ext, $isVideo, $uploaded);
         $type  = $type === 'tire' ? 'tire' : 'post';
         $table = $type === 'tire' ? 'tire_images' : 'post_images';

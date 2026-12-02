@@ -773,7 +773,7 @@
         chunk.upload({
           endpoint: uploadEp, file: file, previews: true,   // an image: the browser makes its sm / lg previews (no server decode)
           fields: { purpose: 'replace', replace_kind: item.kind, replace_id: item.id, client: (document.body && document.body.dataset.client) || '', actor: App.actor || 'admin' },
-          onProgress: function (p) { if (p.pct !== lastPct && (p.count > 1 || p.pct === 100)) { lastPct = p.pct; toast('Replacing… ' + p.text); } }
+          onProgress: function (p) { if (p.converting) { if (p.pct !== lastPct && p.pct % 5 === 0) { lastPct = p.pct; toast(p.text); } return; } if (p.pct !== lastPct && (p.count > 1 || p.pct === 100)) { lastPct = p.pct; toast('Replacing… ' + p.text); } }
         }).promise.then(function (data) {
           if (data.previews && data.previews.ok) { data.thumb = data.previews.thumb || data.thumb; data.large = data.previews.large || data.large; }
           done({ ok: true, data: data, status: 200 });
