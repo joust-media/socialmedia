@@ -246,4 +246,142 @@ test('audio files upload (mp3 / m4a / ogg / wav) and are sniffed; seats unchange
     has(get('add-page.php?client=kenda&edit=' . $id)['body'], '.mp3,.m4a,.ogg,.wav');
 });
 
+// ---------------------------------------------------------------------
+// Unpack limits (pages-lib.php PAGE_UNPACK_*): 64 MB per file, 400 MB per unpack, 2,000 files, 1 GB left free.
+// ---------------------------------------------------------------------
+
+function uuidN(int $i): string { return sprintf('%08x-0000-4000-8000-%012x', $i, $i); }
+/** A bundle from raw manifest entries ([uuid => [mime, compressed, data]]) around a one-line page. */
+function rawBundle(array $manifest, string $body = '<p>x</p>', array $pageOrder = []): string {
+    $template = '<!DOCTYPE html><html><head><title>Raw</title></head><body>' . $body . '</body></html>';
+    return "<!DOCTYPE html>\n<html><head></head><body><div id=\"__bundler_loading\">Unpacking...</div>\n"
+        . '<script type="__bundler/manifest">' . json_encode($manifest) . "</script>\n"
+        . ($pageOrder ? '<script type="__bundler/page_order">' . json_encode($pageOrder) . "</script>\n" : '')
+        . '<script type="__bundler/template">' . str_replace('</', '<\/', json_encode($template)) . "</script>\n</body></html>\n";
+}
+/** Every file under the page folder except the uploaded HTML itself. */
+function pageLeftovers(string $dir, string $keep): array {
+    $left = [];
+    if (!is_dir($dir)) return $left;
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
+    foreach ($it as $f) { $rel = substr($f->getPathname(), strlen($dir) + 1); if ($rel !== $keep) $left[] = $rel; }
+    return $left;
+}
+function assertRefusedKept(array $r, string $dir, string $src, int $id, string $why): void {
+    $ex = $r['extract'];
+    has((string)$ex['summary'], 'Page too large to unpack — kept original', 'the upload row says so');
+    has((string)$ex['limit'], $why);
+    is($ex['extracted'], 0);
+    ok($ex['skipped'] > 0, 'counted so the row shows the message');
+    is($ex['files'], []);
+    is((string)file_get_contents("$dir/bear-claw.html"), $src, 'the original HTML is kept byte for byte');
+    is(pageLeftovers($dir, 'bear-claw.html'), [], 'nothing else left on disk');
+    is(array_column(rows("SELECT filename FROM page_files WHERE page_id = ?", [$id]), 'filename'), ['bear-claw.html']);
+}
+
+test('limits: a gzip bomb (8 × 60 MB of zeros in < 1 MB) is refused before anything is written; the original is kept', function () use ($media) {
+    [$id, $slug] = newPage('Bear Claw bomb');
+    $m = [];
+    for ($i = 0; $i < 8; $i++) {
+        $m[uuidN($i)] = ['mime' => 'application/javascript', 'compressed' => true, 'data' => base64_encode(gzencode("/*$i*/" . str_repeat("\0", 60 * 1048576), 9))];
+    }
+    $src = rawBundle($m);
+    ok(strlen($src) < 1048576, 'the upload is small: ' . strlen($src));
+    $r = status(upload($id, bundleFile($src)), 200)['json'];
+    is($r['extract']['bundle']['ok'], false);
+    is($r['extract']['bundle']['limit'], true);
+    assertRefusedKept($r, "$media/pages/kenda/$slug", $src, $id, 'more than 400 MB');
+    has((string)q1("SELECT detail FROM activity_log WHERE entity_type = 'page' AND entity_id = ? AND action = 'uploaded' ORDER BY id DESC LIMIT 1", [$id]), 'Page too large to unpack');
+    // the button path refuses it the same way
+    $x = status(post(PU, ['action' => 'extract_inline', 'client' => 'kenda', 'page_id' => $id]), 200)['json'];
+    has($x['summary'], 'page too large to unpack — kept original');
+    is(pageLeftovers("$media/pages/kenda/$slug", 'bear-claw.html'), []);
+});
+
+test('limits: one file over 64 MB once inflated is left out with a warning, the rest unpacks', function () use ($media) {
+    [$id, $slug] = newPage('Bear Claw one huge');
+    $m = [uuidN(1) => ['mime' => 'image/png', 'compressed' => false, 'data' => base64_encode(pngBytes())],
+          uuidN(2) => ['mime' => 'application/javascript', 'compressed' => true, 'data' => base64_encode(gzencode(str_repeat("\0", 65 * 1048576), 9))]];
+    $r = status(upload($id, bundleFile(rawBundle($m, '<img src="' . uuidN(1) . '"><script src="' . uuidN(2) . '"></script>'))), 200)['json'];
+    $ex = $r['extract'];
+    is($ex['bundle']['ok'], true);
+    is($ex['bundle']['too_large'], 1);
+    is($ex['bundle']['assets'], 1);
+    has($ex['summary'], '1 file over 64 MB left out');
+    is(pageLeftovers("$media/pages/kenda/$slug", 'bear-claw.html'), ['assets', 'assets/' . assetName(pngBytes(), 'png')]);
+});
+
+test('limits: more than 2,000 files is refused (nothing written); exactly 2,000 unpacks', function () use ($media) {
+    [$id, $slug] = newPage('Bear Claw many');
+    $m = [];
+    for ($i = 0; $i < 2001; $i++) $m[uuidN($i)] = ['mime' => 'application/javascript', 'compressed' => false, 'data' => base64_encode("var a = $i;")];
+    $src = rawBundle($m);
+    $r = status(upload($id, bundleFile($src)), 200)['json'];
+    assertRefusedKept($r, "$media/pages/kenda/$slug", $src, $id, 'more than 2,000 files');
+    unset($m[uuidN(2000)]);
+    $r = status(upload($id, bundleFile(rawBundle($m))), 200)['json'];
+    is($r['extract']['bundle']['ok'], true);
+    is(count(glob("$media/pages/kenda/$slug/assets/*")), 2000);
+});
+
+test('limits: a nested page that passes the budget after the root wrote its files → everything written is deleted', function () use ($media) {
+    [$id, $slug] = newPage('Bear Claw nested over');
+    $m = [];
+    for ($i = 0; $i < 1999; $i++) $m[uuidN($i)] = ['mime' => 'application/javascript', 'compressed' => false, 'data' => base64_encode("var r = $i;")];
+    $inner = [];
+    for ($i = 0; $i < 5; $i++) $inner[uuidN(5000 + $i)] = ['mime' => 'application/javascript', 'compressed' => false, 'data' => base64_encode("var n = $i;")];
+    $m[uuidN(9999)] = ['mime' => 'text/html', 'compressed' => true, 'data' => base64_encode(gzencode(rawBundle($inner)))];
+    $src = rawBundle($m, '<iframe src="about:blank#' . uuidN(9999) . '"></iframe>', [uuidN(9999)]);
+    $r = status(upload($id, bundleFile($src)), 200)['json'];
+    assertRefusedKept($r, "$media/pages/kenda/$slug", $src, $id, 'more than 2,000 files');
+});
+
+test('limits: "Extract embedded images" (data: URIs) has the same file cap and cleanup', function () use ($media) {
+    [$id, $slug] = newPage('Bear Claw many data URIs');
+    $imgs = '';
+    for ($i = 0; $i < 2001; $i++) {
+        $im = imagecreatetruecolor(12, 12); imagefill($im, 0, 0, imagecolorallocate($im, $i % 256, intdiv($i, 256), 7));
+        imagesetpixel($im, 3, 3, imagecolorallocate($im, 255, 255, 255));
+        ob_start(); imagepng($im, null, 0); $png = (string)ob_get_clean();
+        $imgs .= '<img src="data:image/png;base64,' . base64_encode($png) . '">';
+    }
+    $src = '<!DOCTYPE html><html><head><title>many</title></head><body>' . $imgs . '</body></html>';
+    $r = status(upload($id, bundleFile($src)), 200)['json'];
+    is($r['extract']['bundle'], null);
+    assertRefusedKept($r, "$media/pages/kenda/$slug", $src, $id, 'more than 2,000 files');
+});
+
+test('limits: too little disk space left → refused, nothing written (a child PHP with the floor raised past any disk)', function () {
+    $dir = sys_get_temp_dir() . '/smoke_bundle_disk_' . bin2hex(random_bytes(3));
+    @mkdir($dir, 0777, true);
+    $src = rawBundle([uuidN(1) => ['mime' => 'image/png', 'compressed' => false, 'data' => base64_encode(pngBytes())]], '<img src="' . uuidN(1) . '">');
+    file_put_contents("$dir/in.html", $src);
+    $code = 'define("PAGE_UNPACK_MIN_FREE_BYTES", PHP_INT_MAX); require ' . var_export(dirname(__DIR__, 2) . '/pages-lib.php', true) . ';'
+          . '$r = pageUnpackBundle(file_get_contents($argv[1]), $argv[2]); echo json_encode(["ok" => $r["ok"], "limit" => $r["limit"], "error" => $r["error"]]);';
+    $out = shell_exec('php -r ' . escapeshellarg($code) . ' ' . escapeshellarg("$dir/in.html") . ' ' . escapeshellarg($dir) . ' 2>&1');
+    $j = json_decode((string)$out, true);
+    ok(is_array($j), 'child output: ' . $out);
+    is($j['ok'], false); is($j['limit'], true);
+    has($j['error'], 'disk space');
+    ok(!is_dir("$dir/assets"), 'nothing written');
+    // and with disk_free_space() disabled the other caps still apply and it unpacks
+    $out = shell_exec('php -d disable_functions=disk_free_space -r ' . escapeshellarg(str_replace('define("PAGE_UNPACK_MIN_FREE_BYTES", PHP_INT_MAX); ', '', $code)) . ' ' . escapeshellarg("$dir/in.html") . ' ' . escapeshellarg($dir) . ' 2>&1');
+    is(json_decode((string)$out, true)['ok'] ?? null, true, 'disk_free_space disabled: ' . $out);
+});
+
+test('limits: the real Bear Claw export still unpacks (PAGE_BUNDLE_FIXTURE)', function () use ($media) {
+    $fixture = (string)getenv('PAGE_BUNDLE_FIXTURE');
+    if ($fixture === '' || !is_file($fixture)) { echo "    (skipped: set PAGE_BUNDLE_FIXTURE to a real standalone-HTML export)\n"; return; }
+    [$id, $slug] = newPage('Bear Claw real');
+    $copy = bundleFile((string)file_get_contents($fixture));
+    $r = status(chunkedUpload(['client' => 'kenda', 'page_id' => $id], $copy, 4), 200)['json'];
+    $ex = $r['extract'];
+    is($ex['bundle']['ok'], true, 'unpacked: ' . ($ex['summary'] ?? ''));
+    is($ex['limit'], '');
+    is($ex['bundle']['too_large'], 0);
+    ok($ex['bundle']['assets'] > 0, 'assets: ' . $ex['bundle']['assets']);
+    ok($r['file']['size'] < 1048576, 'the stored page is small: ' . $r['file']['size']);
+    hasNot((string)file_get_contents("$media/pages/kenda/$slug/bear-claw.html"), '__bundler/manifest');
+});
+
 finish();

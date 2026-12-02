@@ -370,6 +370,12 @@ filter is in SQL and re-checked on deep links, partials and the endpoint.
   unpacked too; the stored HTML is the page itself ("Unpacked the self-unpacking page into 42
   files · 31 MB → 60 KB"). Anything of an unknown type or failing validation stays inline as a
   base64 `data:` URI (the page still works); a bundle that cannot be read is kept as uploaded.
+  Limits (`PAGE_UNPACK_*` constants in `pages-lib.php`, shared with the `data:` extraction): one
+  file ≤ 64 MB once inflated (over → left out, "1 file over 64 MB left out"), ≤ 400 MB and ≤ 2,000
+  files per unpack, and ≥ 1 GB of disk left free (skipped when the host disables
+  `disk_free_space`). Over a limit nothing is written (anything already written by that unpack is
+  deleted), the HTML is kept as uploaded and the row says "Page too large to unpack — kept
+  original". A real export is far below them (Bear Claw: 9 files, 12 MB).
   Audio (`mp3` / `m4a` / `ogg` / `wav`) can be uploaded as page assets too.
 - **Troubleshooting a 500 on an uploaded page**: cPanel → **Metrics → Errors** shows Apache's
   reason. `ModSecurity: Output filter: Response body too large` → the HTML is over the host's

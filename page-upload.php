@@ -309,7 +309,8 @@ function pageUploadExtractReply(array $r, string $folderRel): array {
         'html_bytes_after'  => (int)($r['html_bytes_after'] ?? 0),
         'files'             => $files,
         'summary'           => pageExtractSummaryText($r),
-        'bundle'            => $r['bundle'] ?? null,   // a self-unpacking page: {ok, assets, inlined, pages, error}
+        'bundle'            => $r['bundle'] ?? null,   // a self-unpacking page: {ok, assets, inlined, pages, too_large, limit, error}
+        'limit'             => (string)($r['limit'] ?? ''),   // an unpack limit refused it: nothing written, the file kept as uploaded
     ];
 }
 
