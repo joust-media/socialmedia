@@ -205,10 +205,12 @@ if (!function_exists('pageValidUrl')) {
 // ---------------------------------------------------------------------
 
 if (!function_exists('pageUploadExts')) {
-    /** Extensions page-upload.php accepts (lowercase). Never anything the web server could execute. */
+    /** Extensions page-upload.php accepts (lowercase). Never anything the web server could execute.
+     *  mov: the browser converts a .MOV to .MP4 before it uploads (chunk-upload.js App.movToMp4); a .MOV it could not
+     *  convert still goes up as it is rather than being refused. */
     function pageUploadExts(): array {
         return ['html', 'htm', 'css', 'js', 'json', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico',
-                'woff', 'woff2', 'ttf', 'mp4', 'webm', 'mp3', 'm4a', 'ogg', 'wav'];
+                'woff', 'woff2', 'ttf', 'mp4', 'webm', 'mov', 'mp3', 'm4a', 'ogg', 'wav'];
     }
 }
 

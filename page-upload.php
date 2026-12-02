@@ -11,7 +11,7 @@
  *                 | extract_inline (page_id [+ name]: run the embedded-asset extraction below over every .html / .htm
  *                   already on the page — the "Extract embedded images" button; replies {ok, files:[…], totals, summary, check, page})
  *   file          the upload (action=upload): html htm css js json png jpg jpeg gif webp svg ico
- *                 woff woff2 ttf mp4 webm mp3 m4a ogg wav, ≤ 10 MB; images must decode and match their extension
+ *                 woff woff2 ttf mp4 webm mov mp3 m4a ogg wav, ≤ 10 MB; images must decode and match their extension
  *   subfolder     optional relative folder inside the page folder ('img', 'assets/fonts'):
  *                 [a-z0-9_-] segments, ≤ 4 deep, no '..' (400 otherwise)
  *   name          the stored relative name for delete_file / set_entry ('index.html', 'img/hero.png')
@@ -55,6 +55,7 @@
 require __DIR__ . '/db.php';
 require_once __DIR__ . '/helpers.php';
 require_once __DIR__ . '/chunk-upload-lib.php';
+require_once __DIR__ . '/video-convert-lib.php';   // a .MOV the browser could not convert → .mp4 when ffmpeg is usable
 if (!function_exists('currentAdmin')) { require_once __DIR__ . '/auth.php'; }
 
 header('Content-Type: application/json');
@@ -110,7 +111,7 @@ if ($action === 'repair_media') {
 if (!hasPagesTable($pdo)) { pageUploadFail(409, 'Pages are not set up yet — run migrate.php.'); }
 
 $maxBytes       = 10 * 1024 * 1024;               // single request (and the text cap for chunked)
-$maxChunkedVideo = 4 * 1024 * 1024 * 1024;        // chunked video (mp4 / webm)
+$maxChunkedVideo = 4 * 1024 * 1024 * 1024;        // chunked video (mp4 / webm / mov)
 $maxChunkedAsset = 100 * 1024 * 1024;             // chunked images / fonts / other assets
 $iniMax         = (string)(ini_get('upload_max_filesize') ?: '?');
 $textExts       = ['html', 'htm', 'css', 'js', 'json'];
@@ -135,7 +136,7 @@ function pageUploadCheckName(string $origName): array {
         }
     }
     if ($ext === '' || !in_array($ext, pageUploadExts(), true)) {
-        pageUploadFail(415, 'Unsupported file type — use HTML, CSS, JS, JSON, images (PNG, JPG, GIF, WebP, SVG, ICO), fonts (WOFF, WOFF2, TTF) or MP4 / WebM video.');
+        pageUploadFail(415, 'Unsupported file type — use HTML, CSS, JS, JSON, images (PNG, JPG, GIF, WebP, SVG, ICO), fonts (WOFF, WOFF2, TTF) or MP4 / WebM / MOV video.');
     }
     $name = pageSanitizeFilename($baseName);
     if ($name === '') { pageUploadFail(400, 'That file name cannot be used — rename it and try again.'); }
@@ -145,7 +146,7 @@ function pageUploadCheckName(string $origName): array {
 /** The chunked size cap for an extension (video 4 GB · HTML 64 MB (assets are extracted) · CSS / JS / JSON 10 MB · other assets 100 MB). */
 function pageUploadChunkedLimit(string $ext): int {
     global $maxChunkedVideo, $maxChunkedAsset, $maxBytes, $textExts;
-    if (in_array($ext, ['mp4', 'webm'], true)) return $maxChunkedVideo;
+    if (in_array($ext, ['mp4', 'webm', 'mov'], true)) return $maxChunkedVideo;
     if (in_array($ext, ['html', 'htm'], true)) return pageInlineAssetMaxHtmlBytes();
     if (in_array($ext, $textExts, true)) return $maxBytes;
     return $maxChunkedAsset;
@@ -169,7 +170,7 @@ function pageUploadCheckContent(string $path, string $ext): void {
         // renamed HTML/PHP file must not pass as an image).
         $head = (string)@file_get_contents($path, false, null, 0, 4096);
         if (!preg_match('/<svg[\s>]/i', $head) || preg_match('/<\?php/i', $head)) { pageUploadFail(422, 'Not a valid SVG image'); }
-    } elseif (in_array($ext, ['mp4', 'webm'], true)) {
+    } elseif (in_array($ext, ['mp4', 'webm', 'mov'], true)) {
         if (function_exists('videoFileLooksValid') && !videoFileLooksValid($path, $ext)) { pageUploadFail(422, 'Not a valid video file'); }
     } elseif (in_array($ext, ['mp3', 'm4a', 'ogg', 'wav'], true)) {
         if (!pageInlineBlobValid((string)@file_get_contents($path, false, null, 0, 64), $ext)) { pageUploadFail(422, 'Not a valid audio file'); }
@@ -212,6 +213,10 @@ function pageUploadCheckSubfolder(string $raw): string {
  */
 function pageUploadStore(PDO $pdo, array $company, array $page, string $srcPath, string $name, string $ext, string $subfolder, int $size, string $batchId, bool $uploaded, array $extraReply = []): void {
     $pageId = (int)$page['id'];
+    if ($ext === 'mov') {   // the browser could not convert it; ffmpeg on this host can (else kept as is)
+        $n = videoServerNormalizeMov($srcPath, $name, $ext, $uploaded);
+        if ($n['converted']) { $srcPath = $n['src']; $name = pageSanitizeFilename($n['name']) ?: $n['name']; $ext = 'mp4'; $uploaded = false; $size = (int)@filesize($srcPath); $extraReply += ['server_converted' => 'mov']; }
+    }
     $dir = pageFolderContained($company, $page);
     if ($dir === null) { pageUploadFail(500, 'Page folder resolves outside media/pages/'); }
     $destDir = $subfolder !== '' ? $dir . '/' . $subfolder : $dir;
@@ -320,7 +325,7 @@ if ($action === 'probe') {
         'max_file_bytes' => ['video' => $maxChunkedVideo, 'asset' => $maxChunkedAsset, 'text' => $maxBytes, 'html' => pageInlineAssetMaxHtmlBytes()],
         'single_max_bytes' => min($maxBytes, chunkUploadIniBytes() ?: $maxBytes),
         'text_exts'      => $textExts,
-        'video_exts'     => ['mp4', 'webm'],
+        'video_exts'     => ['mp4', 'webm', 'mov'],
         'ini_max'        => $iniMax,
         'ini_max_bytes'  => chunkUploadIniBytes(),
         'exts'           => pageUploadExts(),

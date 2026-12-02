@@ -26,6 +26,8 @@
      App.chunkUpload.remember(entry) / forget(id) / list(filter)   localStorage ledger of in-flight uploads
                                                   ({id, kind, endpoint, client, name, size, type, fields, label, ts}), 24 h.
      App.chunkUpload.fmt.bytes(n) / speed(bps) / eta(sec)
+     App.movToMp4 — .MOV → .MP4 in the browser before upload (worker: mov-convert-worker.js / mov-convert-core.js,
+                                                  muxer: vendor/mediabunny-1.66.5) — see below.
    ===================================================================== */
 (function (window, document) {
   'use strict';
@@ -199,8 +201,13 @@
      opts.previews: true → for an image the browser makes the sm / lg WebP previews (App.imagePreview) WHILE the
      original uploads, the upload says client_previews=1 (the server then decodes nothing), and once the reply
      carries a preview_key they go up in one small action=previews request; its reply lands on data.previews
-     ({accepted, rejected, generated, thumb, large}). No WebP encoder → nothing is said, the server makes them. */
+     ({accepted, rejected, generated, thumb, large}). No WebP encoder → nothing is said, the server makes them.
+     A QuickTime .MOV is converted to .MP4 first (App.movToMp4 below, uploadConverted()): onProgress reports
+     {converting: true, text: 'Converting to MP4… n%'} before the upload's own progress and the reply carries
+     data.converted = {from, name, mode: 'remux' | 'reencode', video, audio}; one that can't be converted uploads
+     unchanged (a toast says why). opts.noConvert: true skips it. */
   function upload(opts) {
+    if (!opts.noConvert && App.movToMp4 && App.movToMp4.isMov(opts.file)) return uploadConverted(opts);   // .MOV → .MP4 first
     var inner = null, aborted = false, uploadId = opts.uploadId || null, file = opts.file;
     var wantPv = !!opts.previews && App.imagePreview && App.imagePreview.eligible(file);
     var pvReady = wantPv ? App.imagePreview.supported() : Promise.resolve(false);
@@ -343,6 +350,232 @@
     }
     return { eligible: eligible, supported: supported, make: make };
   })();
+
+  /* =====================================================================
+     App.movToMp4 — a QuickTime .MOV becomes an .MP4 in the browser BEFORE it uploads (upload() does it for every
+     caller; Pages / Replace from folder call prepare() themselves). The work runs in a module worker
+     (mov-convert-worker.js → mov-convert-core.js → vendor/mediabunny): a lossless remux when the codecs already fit
+     an MP4 (H.264 / HEVC + AAC: iPhones, most cameras), else a WebCodecs re-encode to H.264 / AAC when this browser
+     can. Anything else — no worker / WebCodecs, ProRes, a damaged file, too large for this device, a stall — and the
+     ORIGINAL .MOV uploads unchanged with a note: a conversion never loses or blocks an upload.
+       App.movToMp4.isMov(file)               .mov / .qt (or video/quicktime without an extension)
+       App.movToMp4.supported()               this browser can try (Worker, Blob.arrayBuffer, WritableStream)
+       App.movToMp4.prepare(file, {onProgress(fraction), forceReencode})
+                                              → {promise → {file, converted, mode, note, fresh, …}, cancel()}; never
+                                                rejects; memoised per File (a retry re-sends the same bytes)
+       App.movToMp4.mp4Name('IMG_1234.MOV')   → 'IMG_1234.mp4'
+       App.movToMp4.release(file)             drop a converted copy kept on disk (OPFS) once it has uploaded
+       App.movToMp4.notify(file, result)      the non-blocking "uploading the original" note (a toast)
+     ===================================================================== */
+  App.movToMp4 = (function () {
+    var MB = 1048576, GB = 1073741824, STALL_MS = 120000, READY_MS = 15000;
+    var me = document.currentScript && document.currentScript.src ? document.currentScript.src : '';
+    var base = me ? me.replace(/[^\/?#]*([?#].*)?$/, '') : '';
+    var query = (me.match(/\?[^#]*/) || [''])[0];
+    var memo = typeof WeakMap === 'function' ? new WeakMap() : null;
+    var worker = null, workerP = null, seq = 0, jobs = {};
+
+    function extOf(name) { var m = String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/); return m ? m[1] : ''; }
+    function isMov(f) {
+      if (!f || !f.name) return false;
+      var e = extOf(f.name);
+      return e === 'mov' || e === 'qt' || (!e && /quicktime/i.test(f.type || ''));
+    }
+    function mp4Name(name) {
+      var n = String(name || 'video').replace(/\.(mov|qt)$/i, '');
+      return (n || 'video') + '.mp4';
+    }
+    function mobile() {
+      var ua = navigator.userAgent || '';
+      return /iPhone|iPad|iPod|Android/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    }
+    /** Size caps by device: a remux into memory needs about the file's size in RAM (on disk via OPFS it does not);
+     *  re-encoding the picture is CPU-bound, so phones only do short clips. */
+    function caps() {
+      var m = mobile(), dm = Number(navigator.deviceMemory) || 0, low = m || (dm && dm <= 4);
+      return { memoryCap: low ? 1 * GB : 2 * GB, reencodeCap: m ? 300 * MB : 2 * GB, maxBytes: 4 * GB, opfsAbove: 256 * MB };
+    }
+    function supported() {
+      return !!(base && typeof Promise === 'function' && typeof Blob === 'function' && typeof WritableStream === 'function'
+                && Blob.prototype.slice && Blob.prototype.arrayBuffer && (typeof Worker === 'function'));
+    }
+
+    /* One module worker per page, started on the first .MOV. Resolves null when module workers are not there
+       (then the conversion runs on the page through import()). */
+    function getWorker() {
+      if (workerP) return workerP;
+      workerP = new Promise(function (resolve) {
+        var w, settled = false;
+        var done = function (ok) { if (settled) return; settled = true; clearTimeout(t); if (!ok && w) { try { w.terminate(); } catch (e) {} } resolve(ok ? w : null); };
+        var t = setTimeout(function () { done(false); }, READY_MS);
+        try { w = new Worker(base + 'mov-convert-worker.js' + query, { type: 'module', name: 'mov-to-mp4' }); } catch (e) { done(false); return; }
+        w.addEventListener('error', function (e) {
+          if (e && e.preventDefault) e.preventDefault();
+          if (!settled) { done(false); return; }
+          // the worker died mid-way (out of memory on a phone …): every job it had → the original uploads; a new worker next time
+          Object.keys(jobs).forEach(function (id) { var j = jobs[id]; delete jobs[id]; j.reject({ code: 'failed', message: 'The converter stopped (out of memory?)' }); });
+          try { w.terminate(); } catch (x) {}
+          workerP = null; worker = null;
+        });
+        w.addEventListener('message', function (ev) {
+          var m = ev.data || {};
+          if (m.type === 'ready') { done(true); try { w.postMessage({ type: 'sweep', age: 6 * 3600 * 1000 }); } catch (e) {} return; }
+          var j = jobs[m.id];
+          if (!j) return;
+          if (m.type === 'progress') j.progress(m.p);
+          else if (m.type === 'done') { delete jobs[m.id]; j.resolve(m.result); }
+          else if (m.type === 'error') { delete jobs[m.id]; j.reject({ code: m.code, message: m.message }); }
+        });
+      }).then(function (w) { worker = w; return w; });
+      return workerP;
+    }
+    var coreP = null;
+    function pageCore() {
+      if (!coreP) {
+        try { coreP = (new Function('u', 'return import(u)'))(base + 'mov-convert-core.js' + query); }   // import() kept out of the parser's way for old browsers
+        catch (e) { coreP = Promise.reject(e); }
+      }
+      return coreP;
+    }
+
+    /** Run one conversion (worker, else the page) with a stall watchdog → Promise(result) / reject {code, message}. */
+    function run(file, opts, onFrac, ctl) {
+      return getWorker().then(function (w) {
+        return new Promise(function (resolve, reject) {
+          var timer = null, finished = false;
+          var kick = function () { clearTimeout(timer); timer = setTimeout(function () { stop({ code: 'stalled', message: 'The conversion stopped making progress' }); }, STALL_MS); };
+          var stop = function (err) { if (finished) return; finished = true; clearTimeout(timer); ctl.cancelInner(); reject(err); };
+          var ok = function (r) { if (finished) return; finished = true; clearTimeout(timer); resolve(r); };
+          var progress = function (p) { kick(); onFrac(p); };
+          ctl.stop = stop;
+          if (ctl.cancelled) { stop({ code: 'canceled', message: 'Cancelled' }); return; }
+          kick();
+          if (w) {
+            var id = 'm' + (++seq);
+            jobs[id] = { progress: progress, resolve: ok, reject: function (e) { if (finished) return; finished = true; clearTimeout(timer); reject(e); } };
+            ctl.cancelInner = function () { delete jobs[id]; try { w.postMessage({ type: 'cancel', id: id }); } catch (e) {} };
+            w.postMessage({ type: 'convert', id: id, file: file, opts: opts });
+            return;
+          }
+          pageCore().then(function (mod) {
+            var signal = {};
+            ctl.cancelInner = function () { if (signal.cancel) signal.cancel(); };
+            if (finished) { ctl.cancelInner(); return; }
+            return mod.convertMov(file, Object.assign({}, opts, { store: 'memory', signal: signal, onProgress: progress })).then(ok, function (e) {
+              if (!finished) { finished = true; clearTimeout(timer); reject({ code: (e && e.code) || 'failed', message: String((e && (e.detail || e.message)) || e) }); }
+            });
+          }, function (e) { stop({ code: 'unsupported', message: 'The converter did not load (' + (e && e.message || e) + ')' }); });
+        });
+      });
+    }
+
+    function why(code, msg, file) {
+      if (code === 'unsupported') return 'this browser can\'t convert videos';
+      if (code === 'too-large') return 'it is too large to convert on this device';
+      if (code === 'video-codec' || code === 'audio-codec') return msg ? msg.replace(/ in this browser$/, ' here') : 'its format can\'t be converted here';
+      if (code === 'not-quicktime' || code === 'no-video') return 'it isn\'t a QuickTime video this browser can read';
+      if (code === 'stalled') return 'the conversion stalled';
+      return 'it could not be converted' + (file && file.size > 0 ? '' : ' (empty file)');
+    }
+
+    function prepare(file, opts) {
+      opts = opts || {};
+      var onFrac = typeof opts.onProgress === 'function' ? opts.onProgress : function () {};
+      var orig = { file: file, converted: false, fresh: false, note: '' };
+      if (!isMov(file)) return { promise: Promise.resolve(orig), cancel: function () {} };
+      var key = opts.forceReencode ? null : file;   // a forced re-encode (tests) is never memoised
+      if (key && memo && memo.has(key)) {
+        var hit = memo.get(key);
+        return { promise: hit.then(function (r) { return Object.assign({}, r, { fresh: false }); }), cancel: function () {} };
+      }
+      var c = caps(), cancelled = false;
+      var ctl = { cancelInner: function () {}, stop: null };
+      var p;
+      if (!supported()) p = Promise.resolve(Object.assign({}, orig, { code: 'unsupported', note: why('unsupported') }));
+      else if (file.size > c.maxBytes) p = Promise.resolve(Object.assign({}, orig, { code: 'too-large', note: why('too-large') }));
+      else {
+        p = run(file, { forceReencode: !!opts.forceReencode, memoryCap: c.memoryCap, reencodeCap: c.reencodeCap, opfsAbove: opts.opfsAbove || c.opfsAbove }, onFrac, ctl).then(function (r) {
+          var out = new File([r.blob], mp4Name(file.name), { type: 'video/mp4', lastModified: file.lastModified || Date.now() });
+          return { file: out, converted: true, fresh: true, note: '', mode: r.mode, video: r.video, audio: r.audio, store: r.store, opfsName: r.opfsName || '', from: file.name, fromBytes: file.size };
+        }, function (e) {
+          if (cancelled) return Object.assign({}, orig, { code: 'canceled' });
+          return Object.assign({}, orig, { code: (e && e.code) || 'failed', detail: (e && e.message) || '', note: why(e && e.code, e && e.message, file) });
+        });
+      }
+      if (key && memo) {
+        memo.set(key, p);
+        p.then(function (r) { if (!r.converted) memo.delete(key); });   // a failed / cancelled attempt is not remembered
+      }
+      return {
+        promise: p,
+        cancel: function () { cancelled = true; ctl.cancelled = true; if (ctl.stop) ctl.stop({ code: 'canceled', message: 'Cancelled' }); if (key && memo) memo.delete(key); }
+      };
+    }
+
+    function release(file) {
+      if (!memo || !file || !memo.has(file)) return;
+      var p = memo.get(file);
+      memo.delete(file);
+      p.then(function (r) {
+        if (!r || r.store !== 'opfs' || !r.opfsName || !navigator.storage || !navigator.storage.getDirectory) return;
+        return navigator.storage.getDirectory().then(function (root) { return root.getDirectoryHandle('mov-to-mp4'); })
+          .then(function (dir) { return dir.removeEntry(r.opfsName); });
+      }).then(null, function () {});
+    }
+
+    var noted = {};
+    function notify(file, r) {
+      if (!r || r.converted || !r.note || r.code === 'canceled') return;
+      var k = file.name + '|' + file.size;
+      if (noted[k]) return;
+      noted[k] = 1;
+      if (App.toast) App.toast(file.name + ': not converted to MP4 — ' + r.note + '. Uploading the original .MOV instead.', { duration: 7000 });
+    }
+
+    return { isMov: isMov, supported: supported, prepare: prepare, release: release, notify: notify, mp4Name: mp4Name, caps: caps };
+  })();
+
+  /* upload() for a .MOV: convert first (progress "Converting to MP4… n%"), then upload whatever came out — the .mp4, or
+     the original when it could not be converted. A fresh conversion never resumes an upload_id from before a reload
+     (the bytes differ); a retry in the same page re-sends the memoised .mp4, so it does. */
+  function uploadConverted(opts) {
+    var inner = null, aborted = false, conv = null, original = opts.file;
+    var report = function (f) {
+      if (!opts.onProgress || aborted) return;
+      var pct = Math.min(99, Math.floor(f * 100));
+      opts.onProgress({ loaded: 0, total: original.size, pct: pct, speed: 0, eta: 0, index: 0, count: 1, converting: true, text: 'Converting to MP4… ' + pct + '%' });
+    };
+    report(0);
+    conv = App.movToMp4.prepare(original, { onProgress: report, forceReencode: !!opts.forceReencode });
+    var promise = conv.promise.then(function (r) {
+      if (aborted) return Promise.reject({ error: 'Cancelled', aborted: true });
+      App.movToMp4.notify(original, r);
+      if (opts.onConverted) { try { opts.onConverted(r); } catch (e) {} }
+      var o = Object.assign({}, opts, { file: r.file, noConvert: true });
+      if (r.converted && r.fresh && opts.uploadId) {
+        try { request(opts.endpoint, { action: 'chunk_abort', upload_id: opts.uploadId, client: clientSlug(opts.fields) }, null); } catch (e) {}
+        o.uploadId = null;
+      }
+      inner = upload(o);
+      return inner.promise.then(function (data) {
+        if (r.converted) {
+          if (data && typeof data === 'object') data.converted = { from: original.name, name: r.file.name, mode: r.mode, video: r.video, audio: r.audio };
+          App.movToMp4.release(original);
+        }
+        return data;
+      });
+    });
+    return {
+      promise: promise,
+      uploadId: function () { return inner ? inner.uploadId() : (opts.uploadId || null); },
+      abort: function () {
+        if (aborted) return;
+        aborted = true;
+        if (conv) conv.cancel();
+        if (inner) inner.abort();
+      }
+    };
+  }
 
   /* ---- localStorage ledger: what to offer after a reload ---- */
   function readStore() {

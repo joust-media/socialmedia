@@ -147,11 +147,12 @@
       var ok = function () { self.dropRow(row); toast('Replaced — back to To Review for the client', { kind: 'success' }); };
       var fail = function (err) { toast((err && (err.error || err.message)) || 'Replace failed', { kind: 'error' }); };
       toast('Replacing…');
+      var lastPct = -1;
       if (chunk) {
         chunk.upload({
           endpoint: App.urls.abs('upload-chunk.php'), file: file, previews: true,
           fields: { purpose: 'replace', replace_kind: kind, replace_id: id, client: slug, actor: 'admin' },
-          onProgress: function (p) { if (p.count > 1) toast('Replacing… ' + p.text); }
+          onProgress: function (p) { if (p.converting) { if (p.pct % 5 === 0 && p.pct !== lastPct) { lastPct = p.pct; toast(p.text); } return; } if (p.count > 1) toast('Replacing… ' + p.text); }
         }).promise.then(ok).catch(fail);
         return;
       }
@@ -172,12 +173,17 @@
       var results = [], i = 0;
       var next = function () {
         if (i >= list.length) { self._busy = false; self.report(results); return; }
-        var f = list[i++];
-        toast('Replacing ' + i + ' of ' + list.length + '…', { duration: 60000 });
-        var fd = new FormData();
-        fd.append('action', 'replace_match'); fd.append('file', f); fd.append('path', f.webkitRelativePath || f.name);
-        fd.append('scope', self.scope); fd.append('client', self.client);
-        fetch(self.ep, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+        var f = list[i++], n = i;
+        toast('Replacing ' + n + ' of ' + list.length + '…', { duration: 60000 });
+        // a .MOV goes up as an .MP4 (chunk-upload.js App.movToMp4; the match is by name stem, so it still finds its image)
+        var lastPc = -1, conv = App.movToMp4 ? App.movToMp4.prepare(f, { onProgress: function (p) { var pc = Math.floor(p * 100); if (pc % 10 === 0 && pc !== lastPc) lastPc = pc, toast('Replacing ' + n + ' of ' + list.length + ' — converting to MP4… ' + pc + '%', { duration: 60000 }); } }).promise : Promise.resolve({ file: f });
+        conv.then(function (c) {
+          if (App.movToMp4) App.movToMp4.notify(f, c);
+          var fd = new FormData();
+          fd.append('action', 'replace_match'); fd.append('file', c.file, c.file.name); fd.append('path', f.webkitRelativePath || f.name);
+          fd.append('scope', self.scope); fd.append('client', self.client);
+          return fetch(self.ep, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
+        })
           .then(function (res) { return res.text().then(function (t) { var d = null; try { d = JSON.parse(t); } catch (e) {} return { ok: res.ok && !!d && d.ok !== false, status: res.status, data: d || {} }; }); })
           .catch(function () { return { ok: false, status: 0, data: { error: 'Network error' } }; })
           .then(function (r) {

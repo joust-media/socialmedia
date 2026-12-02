@@ -921,6 +921,7 @@
     return job;
   };
   PageFiles.prototype.cancel = function (job) {
+    if (job.state === 'uploading' && job.conv) { job.conv.cancel(); job.conv = null; this.failJob(job, 'Cancelled'); this.settle(); return; }
     if (job.state === 'queued') { this.queue = this.queue.filter(function (j) { return j !== job; }); this.failJob(job, 'Cancelled'); return; }
     if (job.state === 'uploading' && job.ctl) job.ctl.abort();
   };
@@ -935,7 +936,9 @@
     var self = this, status = $('[data-upload-status]', job.item), fill = $('[data-upload-fill]', job.item);
     job.state = 'done';
     if (fill) fill.style.transform = 'translateX(0)';
-    status.innerHTML = (data.file.replaced ? 'Replaced' : 'Uploaded') + ' — <a href="' + escapeHtml(data.file.url) + '" target="_blank" rel="noopener">open</a>';
+    status.innerHTML = (data.file.replaced ? 'Replaced' : 'Uploaded') + ' — <a href="' + escapeHtml(data.file.url) + '" target="_blank" rel="noopener">open</a>'
+                     + (job.convertedFrom ? ' · <span data-upload-converted>converted from ' + escapeHtml(job.convertedFrom) + ' — link it as ' + escapeHtml(data.file.name) + '</span>' : '');
+    if (job.convertedFrom && App.movToMp4) App.movToMp4.release(job.origFile);
     // HTML with embedded base64 assets: the server moved them into assets/ files ("Extracted 14 images · 5.4 MB → 180 KB")
     var ex = data.extract;
     if (ex && (ex.extracted > 0 || ex.skipped > 0 || ex.failed > 0)) {
@@ -954,10 +957,37 @@
   };
   PageFiles.prototype.next = function () {
     if (this.busy || !this.queue.length) return;
-    var self = this, job = this.queue.shift(), item = job.item, file = job.file;
+    var self = this, job = this.queue.shift(), item = job.item;
     var prog = $('[data-upload-progress]', item), status = $('[data-upload-status]', item);
     this.busy = true; job.state = 'uploading';
     if (prog) prog.hidden = false;
+    // A .MOV becomes an .MP4 in the browser first (chunk-upload.js App.movToMp4) — the page then links clip.mp4;
+    // one that can't be converted uploads as it is.
+    if (App.movToMp4 && App.movToMp4.isMov(job.file) && !job.prepared) {
+      var fill = $('[data-upload-fill]', item), cancel = $('[data-page-cancel]', item), orig = job.file;
+      status.textContent = 'Converting to MP4… 0%';
+      if (cancel) cancel.hidden = false;
+      job.conv = App.movToMp4.prepare(orig, { onProgress: function (p) {
+        var pct = Math.min(99, Math.floor(p * 100));
+        if (fill) fill.style.transform = 'translateX(' + (pct - 100) + '%)';
+        status.textContent = 'Converting to MP4… ' + pct + '%';
+      } });
+      job.conv.promise.then(function (r) {
+        if (!job.conv) return;   // cancelled
+        job.conv = null; job.prepared = true;
+        if (cancel) cancel.hidden = true;
+        App.movToMp4.notify(orig, r);
+        if (r.converted) {
+          job.file = r.file; job.convertedFrom = orig.name; job.origFile = orig;
+          if (r.fresh && job.uploadId && self.chunk) { self.chunk.abortStored({ id: job.uploadId, endpoint: self.fc.endpoint || (window.App && App.urls ? App.urls.abs('page-upload.php') : 'page-upload.php'), client: self.fc.client || (document.body.dataset.client || '') }); job.uploadId = null; }
+          var nm = $('.studio-upload-name', item); if (nm) nm.textContent = (job.sub ? job.sub + '/' : '') + r.file.name;
+          var meta = $('.studio-upload-meta', item); if (meta) meta.textContent = mb(r.file.size) + ' · converted from ' + orig.name;
+        }
+        self.busy = false; self.queue.unshift(job); self.next();
+      });
+      return;
+    }
+    var file = job.file;
     status.textContent = 'Uploading… 0%';
     this.probe().then(function (info) {
       var limit = self.limitFor(file, info);
@@ -977,7 +1007,7 @@
       endpoint: endpoint, file: file, fields: fields, chunkSize: info.chunk_size, uploadId: job.uploadId || null,
       onInit: function (d) {
         job.uploadId = d.upload_id;
-        self.chunk.remember({ id: d.upload_id, kind: 'page', endpoint: endpoint, client: client, name: file.name, size: file.size, type: file.type || '',
+        self.chunk.remember({ id: d.upload_id, kind: 'page', endpoint: endpoint, client: client, name: (job.origFile || file).name, size: (job.origFile || file).size, type: (job.origFile || file).type || '',   // a converted .MOV: the file the user re-picks
                               fields: { page_id: self.fc.pageId, subfolder: job.sub || '' }, label: (job.sub ? job.sub + '/' : '') + file.name });
       },
       onProgress: function (p) { if (fill) fill.style.transform = 'translateX(' + (p.pct - 100) + '%)'; status.textContent = 'Uploading… ' + p.text; },
